@@ -228,6 +228,16 @@
     main.observer-collapsed #observerPane { display: none !important; }
     header.config-collapsed .controls { align-items: center; }
   }
+    .share-preview { display:none; background:var(--panel); border-top:1px solid var(--border); padding:8px 14px; max-height:140px; overflow:auto; font-size:13px; }
+    .share-preview.active {display:flex; align-items:center; gap:10px;}
+    .share-preview img {max-height:95px; max-width:110px; object-fit:contain; border-radius:7px;}
+    .attachment-card {margin-top:8px; border:1px solid var(--border); border-radius:8px; padding:7px; background:#242938;}
+    .attachment-card img {max-width:min(100%,260px); max-height:240px; border-radius:6px; object-fit:contain; display:block;}
+    .attachment-card small {display:block;color:var(--muted);margin-top:4px;overflow-wrap:anywhere;}
+    #shareDialog {border:1px solid var(--border); border-radius:12px; background:var(--panel); color:var(--text); width:min(92vw,520px);}
+    #shareDialog::backdrop {background:#0009;}
+    #shareDialog textarea {width:100%;min-height:170px;background:var(--bg);color:var(--text);border:1px solid var(--border);padding:8px;}
+    #shareDialog button {margin:5px;}
   </style>
 </head>
 <body>
@@ -290,6 +300,16 @@
         <small style="color:var(--muted)">只引導新對話的開場；後續優先順著大家實際聊的內容接話。</small>
       </div>
           <div class="field">
+        <label for="visionActor">圖片共用分析模型（需支援圖片輸入）</label>
+        <select id="visionActor"><option value="1">AI-1 的模型</option><option value="2">AI-2 的模型</option><option value="3">AI-3 的模型</option></select>
+        <small style="color:var(--muted)">若沒有可用視覺模型，請先手動提供圖片描述；不會假裝已看圖。</small>
+      </div>
+      <div class="row-inline">
+        <div class="field"><label>AI-1 圖片能力</label><select id="visionAi1"><option value="no">不支援／僅讀描述</option><option value="yes">支援原圖</option></select></div>
+        <div class="field"><label>AI-2 圖片能力</label><select id="visionAi2"><option value="no">不支援／僅讀描述</option><option value="yes">支援原圖</option></select></div>
+        <div class="field"><label>AI-3 圖片能力</label><select id="visionAi3"><option value="no">不支援／僅讀描述</option><option value="yes">支援原圖</option></select></div>
+      </div>
+      <div class="field">
         <label for="chatFontSize">聊天面板文字大小：<output id="chatFontSizeValue">14px</output></label>
         <input id="chatFontSize" type="range" min="12" max="26" step="1" value="14" />
         <small style="color:var(--muted)">同時調整群聊及 AI-4 評價文字大小（12～26px）</small>
@@ -502,12 +522,23 @@
   </div>
 </main>
 
-<footer>
-  <textarea id="humanReplyInput" placeholder="輪到你加入聊天了！輸入你本人的回覆（Enter 送出，Shift+Enter 換行）..."></textarea>
+  <div id="sharePreview" class="share-preview" aria-live="polite"></div>
+  <footer>
+    <button type="button" id="btnShare" title="分享文字或圖片">📎 分享</button>
+    <textarea id="humanReplyInput" placeholder="輪到你加入聊天了！輸入你本人的回覆（Enter 送出，Shift+Enter 換行）..."></textarea>
   <button id="btnSendHuman" class="primary">送出本人回覆</button>
 </footer>
 
-<script>
+  <dialog id="shareDialog">
+    <h3>分享文字或圖片</h3>
+    <input id="shareFile" type="file" accept="image/jpeg,image/png,image/webp,.txt,.md,text/plain,text/markdown" />
+    <p>或貼上文字：</p>
+    <textarea id="shareText" placeholder="貼上文章或文字內容"></textarea>
+    <p style="font-size:12px;color:var(--muted)">圖片支援 JPG、PNG、WEBP，最大 8 MB。文字最多 100,000 字。圖片會傳送至設定的視覺 API。</p>
+    <button id="shareConfirm" type="button" class="primary">加入待送附件</button>
+    <button id="shareCancel" type="button">取消</button>
+  </dialog>
+  <script>
   const $ = (id) => document.getElementById(id);
 
   // 各家預設端點與建議模型
@@ -636,7 +667,7 @@
     transcript.forEach(t => {
       const meta = t.speakerKey === "human"
         ? `第 ${t.round} 輪 | ${t.speakerName}` : t.speakerName;
-      appendMessage("chatStream", t.speakerKey, meta, t.content);
+      appendMessage("chatStream", t.speakerKey, meta, t.content, t.attachmentIds);
     });
     observerNotes.forEach(n => appendMessage("observerStream", "observer",
       `第 ${n.afterRound} 輪後 | AI-4 評價`, n.note));
@@ -668,8 +699,115 @@
       setBusy(false);
     }
   }
+  const ATT_DB = "groupchat_v10_attachments";
+  let pendingAttachment = null;
+  const attachmentCache = new Map();
+  function attachmentStore(mode, action) {
+    return new Promise((resolve, reject) => {
+      const req = indexedDB.open(ATT_DB, 1);
+      req.onupgradeneeded = () => req.result.createObjectStore("files", {keyPath:"id"});
+      req.onerror = () => reject(req.error);
+      req.onsuccess = () => {
+        const db=req.result, tx=db.transaction("files",mode), op=action(tx.objectStore("files"));
+        let result;
+        op.onsuccess=()=>result=op.result;
+        tx.oncomplete=()=>{db.close();resolve(result);};
+        tx.onerror=()=>{db.close();reject(tx.error);};
+      };
+    });
+  }
+  async function getAttachment(id) {
+    if (attachmentCache.has(id)) return attachmentCache.get(id);
+    const item=await attachmentStore("readonly",store=>store.get(id));
+    if(item) attachmentCache.set(id,item);
+    return item;
+  }
+  async function putAttachment(item) {
+    await attachmentStore("readwrite",store=>store.put(item));
+    attachmentCache.set(item.id,item);
+  }
+  function dataUrlFromBlob(blob) {
+    return new Promise((resolve,reject)=>{
+      const reader=new FileReader();reader.onload=()=>resolve(reader.result);
+      reader.onerror=()=>reject(reader.error);reader.readAsDataURL(blob);
+    });
+  }
+  async function normalizeImage(file) {
+    const img=new Image();
+    const url=URL.createObjectURL(file);
+    try {
+      img.src=url; await img.decode();
+      const ratio=Math.min(1,1280/Math.max(img.naturalWidth,img.naturalHeight));
+      const canvas=document.createElement("canvas");
+      canvas.width=Math.max(1,Math.round(img.naturalWidth*ratio));
+      canvas.height=Math.max(1,Math.round(img.naturalHeight*ratio));
+      canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);
+      const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",0.82));
+      if(!blob) throw new Error("圖片轉換失敗");
+      return blob;
+    } finally {URL.revokeObjectURL(url);}
+  }
+  function showPending() {
+    const el=$("sharePreview");el.replaceChildren();
+    el.classList.toggle("active",!!pendingAttachment);
+    if(!pendingAttachment)return;
+    const label=document.createElement("span");label.textContent=`待送附件：${pendingAttachment.name}`;
+    el.append(label);
+    if(pendingAttachment.kind==="image") {
+      const img=document.createElement("img");img.src=URL.createObjectURL(pendingAttachment.blob);
+      img.onload=()=>URL.revokeObjectURL(img.src);el.prepend(img);
+    }
+    const remove=document.createElement("button");remove.type="button";remove.textContent="移除";
+    remove.addEventListener("click",()=>{pendingAttachment=null;showPending();});el.append(remove);
+  }
+  $("btnShare").addEventListener("click",()=>$("shareDialog").showModal());
+  $("shareCancel").addEventListener("click",()=>$("shareDialog").close());
+  $("shareConfirm").addEventListener("click",async()=>{
+    try {
+      const file=$("shareFile").files[0], text=$("shareText").value.trim();
+      if(file){
+        if(file.size>8*1024*1024)throw new Error("檔案不可超過 8 MB");
+        if(/^image\/(jpeg|png|webp)$/.test(file.type)){
+          pendingAttachment={kind:"image",name:file.name,blob:await normalizeImage(file)};
+        } else if(/\.(txt|md)$/i.test(file.name)||file.type.startsWith("text/")) {
+          const content=await file.text();if(content.length>100000)throw new Error("文字不可超過 100,000 字");
+          pendingAttachment={kind:"text",name:file.name,text:content};
+        } else throw new Error("不支援此檔案格式");
+      } else if(text) {
+        if(text.length>100000)throw new Error("文字不可超過 100,000 字");
+        pendingAttachment={kind:"text",name:"分享文字",text};
+      } else throw new Error("請選擇檔案或貼上文字");
+      showPending();$("shareDialog").close();
+    } catch(err){alert(err.message);}
+  });
+  async function renderAttachments(box, ids) {
+    for(const id of ids||[]) {
+      const card=document.createElement("div");card.className="attachment-card";
+      card.textContent="附件載入中...";box.append(card);
+      try {
+        const a=await getAttachment(id);card.replaceChildren();
+        if(!a){card.textContent="附件已遺失";continue;}
+        if(a.kind==="image"){
+          const img=document.createElement("img");const url=URL.createObjectURL(a.blob);
+          img.src=url;img.alt=a.name;img.onload=()=>URL.revokeObjectURL(url);card.append(img);
+        }
+        const caption=document.createElement("small");caption.textContent=a.name+(a.kind==="text"?"："+a.text.slice(0,200):"");card.append(caption);
+      } catch(e){card.textContent="附件讀取失敗："+e.message;}
+    }
+  }
+  async function describeImage(a) {
+    if(a.description)return a.description;
+    const index=Number($("visionActor").value);
+    const cfg=getActorConfig(index);
+    const url=await dataUrlFromBlob(a.blob);
+    const result=await callActorLLM(cfg,[{role:"user",content:[
+      {type:"text",text:"請客觀描述這張圖片的主要物件、外觀、顏色、可見文字與細節，供不能看圖的聊天朋友參考。只描述可觀察內容，不要推測人物身份或心理。"},
+      {type:"image_url",image_url:{url}}
+    ]}],0.2);
+    a.description=result;await putAttachment(a);return result;
+  }
   const CONFIG_IDS = [
-    "keyGrok", "keyDeepseek", "keyGemini", "sceneContext", "humanName", "humanProfile", "openingTopics", "chatFontSize", "evalEvery", "recentWindow",
+    "keyGrok", "keyDeepseek", "keyGemini", "sceneContext", "humanName", "humanProfile", "openingTopics", "visionActor", "visionAi1", "visionAi2", "visionAi3", "chatFontSize", "evalEvery", "recentWindow",
     "nameAi1", "providerAi1", "modelAi1", "urlAi1", "customKeyAi1", "promptAi1",
     "nameAi2", "providerAi2", "modelAi2", "urlAi2", "customKeyAi2", "promptAi2",
     "nameAi3", "providerAi3", "modelAi3", "urlAi3", "customKeyAi3", "promptAi3",
@@ -853,6 +991,7 @@
       contentBox.append(metaEl, bodyEl);
       line.append(avatar, contentBox);
       box.appendChild(line);
+      if(arguments.length>4 && arguments[4]?.length) renderAttachments(contentBox,arguments[4]);
     } else {
       box.append(metaEl, bodyEl);
     }
@@ -914,7 +1053,7 @@
       });
     }
 
-    sliced.forEach((item) => {
+          sliced.forEach((item) => {
       if (item.speakerKey === actorKey) {
         msgs.push({ role: "assistant", content: item.content });
       } else {
@@ -922,10 +1061,34 @@
       }
     });
 
-    msgs.push({ role: "user", content: instructionPrompt + `\n提醒：與使用者說話時請稱呼「${humanName}」，不要稱呼「本人」。` });
+          msgs.push({ role: "user", content: instructionPrompt + `\n提醒：與使用者說話時請稱呼「${humanName}」，不要稱呼「本人」。` });
+          return msgs;
+  }
+  async function buildMultimodalMessages(actorKey, actorName, hint) {
+    const msgs=buildGroupMessagesForActor(actorKey,actorName,hint);
+    const recent=transcript.slice(-(parseInt($("recentWindow").value,10)||14));
+    for(const item of recent){
+      if(!item.attachmentIds?.length)continue;
+      for(const id of item.attachmentIds){
+        const a=await getAttachment(id);if(!a)continue;
+        if(a.kind==="text"){
+          msgs.splice(msgs.length-1,0,{role:"user",content:`【${item.speakerName}分享文字：${a.name}】\n${a.text.slice(0,30000)}`});
+        }else if(a.kind==="image"){
+          const description=a.description||"圖片尚未成功分析";
+          msgs.splice(msgs.length-1,0,{role:"user",content:`【${item.speakerName}分享圖片 ${a.name}，附件ID ${a.id}】\n${description}`});
+          const index=Number(actorKey.slice(-1));
+          if($("visionAi"+index).value==="yes"){
+            const url=await dataUrlFromBlob(a.blob);
+            msgs.splice(msgs.length-1,0,{role:"user",content:[
+              {type:"text",text:`這是${item.speakerName}分享的圖片 ${a.name}。請根據圖片和群聊自然回覆。`},
+              {type:"image_url",image_url:{url}}
+            ]});
+          }
+        }
+      }
+    }
     return msgs;
   }
-
   function setBusy(busy) {
     isBusy = busy;
     $("btnStartScene").disabled = busy;
@@ -949,7 +1112,7 @@
     for (let i = 1; i <= 3; i++) {
       const cfg = getActorConfig(i);
       setStatus(`${cfg.name}（${cfg.providerLabel} · ${cfg.model}）正在發言...`);
-      const msgs = buildGroupMessagesForActor(`ai${i}`, cfg.name, hints[i - 1]);
+      const msgs = await buildMultimodalMessages(`ai${i}`, cfg.name, hints[i - 1]);
       const reply = await callActorLLM(cfg, msgs, 0.85);
       transcript.push({
         round: humanTurnCount,
@@ -992,10 +1155,18 @@
 
   async function handleHumanReply() {
     const text = $("humanReplyInput").value.trim();
-    if (!text || isBusy) return;
+    if ((!text && !pendingAttachment) || isBusy) return;
 
     setBusy(true);
     try {
+      let attachmentIds=[];
+      if(pendingAttachment){
+        const id="att_"+crypto.randomUUID();
+        const item={...pendingAttachment,id,createdAt:Date.now()};
+        await putAttachment(item);
+        attachmentIds=[id];
+        pendingAttachment=null;showPending();
+      }
       humanTurnCount += 1;
       $("turnCounter").textContent = `本人發言輪數：${humanTurnCount}`;
 
@@ -1003,12 +1174,24 @@
         round: humanTurnCount,
         speakerKey: "human",
         speakerName: getHumanName(),
-        content: text
-      });
-      appendMessage("chatStream", "human", `第 ${humanTurnCount} 輪 | ${getHumanName()}`, text);
+                  content: text || "（分享附件）",
+          attachmentIds
+        });
+        appendMessage("chatStream", "human", `第 ${humanTurnCount} 輪 | ${getHumanName()}`, text || "（分享附件）",attachmentIds);
       saveConversation();
       $("humanReplyInput").value = "";
 
+      for(const id of attachmentIds){
+        const a=await getAttachment(id);
+        if(a?.kind==="image"){
+          setStatus("正在分析分享圖片...");
+          try {await describeImage(a);} catch(err){
+            setStatus("圖片分析失敗："+err.message);
+            alert("圖片已保存，但視覺模型分析失敗。請確認視覺模型支援圖片，或稍後重試。\n"+err.message);
+            return;
+          }
+        }
+      }
       await runThreeAIsTurn(false);
 
       const evalEvery = parseInt($("evalEvery").value, 10) || 3;
@@ -1033,7 +1216,13 @@
     const cfg4 = getActorConfig(4);
     setStatus(`${cfg4.name}（${cfg4.providerLabel} · ${cfg4.model}）正在分析聊天內容...`);
 
-    const batchText = batch.map((x) => `[${x.speakerName}]：${x.content}`).join("\n");
+    const batchLines=[];
+    for(const x of batch){
+      let line=`[${x.speakerName}]：${x.content}`;
+      for(const id of x.attachmentIds||[]){const a=await getAttachment(id);if(a)line+=`\n【附件 ${a.name}】${a.kind==="image"?(a.description||"圖片未分析"):a.text.slice(0,10000)}`;}
+      batchLines.push(line);
+    }
+    const batchText=batchLines.join("\n");
     const prevNotesText = observerNotes.length
       ? observerNotes.map((n) => `--- 第 ${n.afterRound} 輪後評價 ---
 ${n.note}`).join("\n\n")
@@ -1280,7 +1469,7 @@ ${batchText}
 
     transcript.forEach((item) => {
       if (item.speakerKey === "human") {
-        appendMessage("chatStream", "human", `第 ${item.round} 輪 | ${item.speakerName}（已匯入）`, item.content);
+        appendMessage("chatStream", "human", `第 ${item.round} 輪 | ${item.speakerName}（已匯入）`, item.content,item.attachmentIds);
       } else {
         appendMessage("chatStream", item.speakerKey, `${item.speakerName}（已匯入）`, item.content);
       }
@@ -1381,8 +1570,9 @@ ${batchText}
   });
   $("btnReset").addEventListener("click", () => {
     if (!confirm("確定要清空目前的群聊紀錄與 AI-4 評價嗎？（上方設定與提示詞會保留）")) return;
-    transcript = [];
-    observerNotes = [];
+          transcript = [];
+      observerNotes = [];
+      pendingAttachment=null;showPending();
     humanTurnCount = 0;
     lastEvalIdx = 0;
     $("chatStream").innerHTML = "";
