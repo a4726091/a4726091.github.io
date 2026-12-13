@@ -79,8 +79,8 @@
     #configPanel.hidden { display: none !important; }
   /* 收合設定時只保留兩個面板切換按鈕 */
   header.config-collapsed > h1,
-  header.config-collapsed #statusText,
-  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver) { display: none !important; }
+  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#statusText) { display: none !important; }
+  header.config-collapsed #statusText { display: inline-block; order: 3; flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
   header.config-collapsed { padding: 6px 10px; gap: 0; }
   header.config-collapsed .controls { width: 100%; gap: 8px; justify-content: flex-start; }
 
@@ -169,20 +169,21 @@
       flex-direction: column;
       gap: 12px;
     }
-    .msg {
+    :root { --chat-font-size: 14px; }
+  .msg {
       padding: 10px 12px;
       border-radius: 8px;
       background: var(--panel);
       border: 1px solid var(--border);
       line-height: 1.55;
-      font-size: 14px;
-      white-space: pre-wrap;
+          font-size: var(--chat-font-size);
+    white-space: pre-wrap;
     }
     .msg.ai1 { border-left: 3px solid var(--ai1); }
     .msg.ai2 { border-left: 3px solid var(--ai2); }
     .msg.ai3 { border-left: 3px solid var(--ai3); }
     .msg.human { border-left: 3px solid var(--human); background: #1d1b29; }
-    .msg.observer { border-left: 3px solid var(--observer); font-size: 13.5px; }
+    .msg.observer { border-left: 3px solid var(--observer); font-size: var(--chat-font-size); }
     .msg-meta {
       font-size: 11px;
       color: var(--muted);
@@ -218,6 +219,15 @@
       line-height: 1.4;
     }
     #statusText { font-size: 12px; color: var(--ai2); }
+  @media (max-width: 900px) {
+    main { min-height: 0; overflow: hidden; grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr); }
+    main > .pane { min-height: 0; }
+    main #observerPane { display: none; }
+    main.observer-focused > .pane:first-child { display: none; }
+    main.observer-focused #observerPane { display: flex !important; min-height: 0; width: 100%; }
+    main.observer-collapsed #observerPane { display: none !important; }
+    header.config-collapsed .controls { align-items: center; }
+  }
   </style>
 </head>
 <body>
@@ -279,9 +289,14 @@
         <textarea id="openingTopics" rows="5">穿搭與逛街心得、最近買到的衣服或配件、保養與妝容、髮型與美甲、咖啡廳和甜點、追劇與偶像、旅行與週末行程、朋友間的小煩惱、感情與約會、生活中讓人開心的小事。請從中自然挑一個話題開場，不必一次聊完，也不要把任何興趣當成所有女性的共同偏好。</textarea>
         <small style="color:var(--muted)">只引導新對話的開場；後續優先順著大家實際聊的內容接話。</small>
       </div>
-    <div class="row-inline">
-      <div class="field">
-        <label>每幾輪自動評價</label>
+          <div class="field">
+        <label for="chatFontSize">聊天面板文字大小：<output id="chatFontSizeValue">14px</output></label>
+        <input id="chatFontSize" type="range" min="12" max="26" step="1" value="14" />
+        <small style="color:var(--muted)">同時調整群聊及 AI-4 評價文字大小（12～26px）</small>
+      </div>
+      <div class="row-inline">
+        <div class="field">
+          <label>每幾輪自動評價</label>
         <input id="evalEvery" type="number" value="3" min="1" max="20" />
       </div>
       <div class="field">
@@ -530,7 +545,7 @@
   let isBusy = false;
 
   const CONFIG_IDS = [
-    "keyGrok", "keyDeepseek", "keyGemini", "sceneContext", "humanName", "humanProfile", "openingTopics", "evalEvery", "recentWindow",
+    "keyGrok", "keyDeepseek", "keyGemini", "sceneContext", "humanName", "humanProfile", "openingTopics", "chatFontSize", "evalEvery", "recentWindow",
     "nameAi1", "providerAi1", "modelAi1", "urlAi1", "customKeyAi1", "promptAi1",
     "nameAi2", "providerAi2", "modelAi2", "urlAi2", "customKeyAi2", "promptAi2",
     "nameAi3", "providerAi3", "modelAi3", "urlAi3", "customKeyAi3", "promptAi3",
@@ -633,6 +648,14 @@
     $(`customKeyBox${idx}`).style.display = prov === "custom" ? "flex" : "none";
   }
 
+  function applyChatFontSize() {
+    const input = $("chatFontSize");
+    const raw = Number(input.value);
+    const size = Number.isFinite(raw) ? Math.max(12, Math.min(26, Math.round(raw))) : 14;
+    input.value = String(size);
+    $("chatFontSizeValue").textContent = `${size}px`;
+    document.documentElement.style.setProperty("--chat-font-size", `${size}px`);
+  }
   function loadConfig() {
     CONFIG_IDS.forEach((id) => {
       const saved = localStorage.getItem("groupchat_v2_" + id);
@@ -643,7 +666,9 @@
       });
     });
 
-    // 綁定供應商下拉切換事件：自動帶入對應端點與預設模型
+          $("chatFontSize").addEventListener("input", applyChatFontSize);
+      applyChatFontSize();
+      // 綁定供應商下拉切換事件：自動帶入對應端點與預設模型
     [1, 2, 3, 4].forEach((idx) => {
       toggleCustomKeyVisibility(idx);
       $(`providerAi${idx}`).addEventListener("change", (e) => {
@@ -1217,8 +1242,9 @@ ${batchText}
         $(id).value = value;
         localStorage.setItem("groupchat_v2_" + id, value);
       });
-      [1, 2, 3, 4].forEach(toggleCustomKeyVisibility);
-      Object.entries(incomingAvatars).forEach(([key, value]) => setAvatar(key, value));
+              [1, 2, 3, 4].forEach(toggleCustomKeyVisibility);
+        applyChatFontSize();
+        Object.entries(incomingAvatars).forEach(([key, value]) => setAvatar(key, value));
       setStatus(`已匯入 ${updates.length} 項設定，API Key 與聊天紀錄未變更`);
     } catch (err) {
       alert("匯入設定失敗：" + err.message);
@@ -1246,10 +1272,19 @@ ${batchText}
   });
   $("btnToggleObserver").addEventListener("click", () => {
     const collapsed = $("observerPane").classList.toggle("collapsed");
-    document.querySelector("main").classList.toggle("observer-collapsed", collapsed);
+    const main = document.querySelector("main");
+    main.classList.toggle("observer-collapsed", collapsed);
+    main.classList.toggle("observer-focused", !collapsed);
     $("btnToggleObserver").textContent = collapsed ? "展開 AI-4 面板" : "收合 AI-4 面板";
     $("btnToggleObserver").setAttribute("aria-expanded", String(!collapsed));
   });
+  // 手機預設以群聊滿版顯示，點「展開 AI-4 面板」切換為評價滿版。
+  if (window.matchMedia("(max-width: 900px)").matches) {
+    $("observerPane").classList.add("collapsed");
+    document.querySelector("main").classList.add("observer-collapsed");
+    $("btnToggleObserver").textContent = "展開 AI-4 面板";
+    $("btnToggleObserver").setAttribute("aria-expanded", "false");
+  }
   loadConfig();
   initAvatars();
 </script>
