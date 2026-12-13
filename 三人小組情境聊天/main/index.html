@@ -544,6 +544,130 @@
   let lastEvalIdx = 0;
   let isBusy = false;
 
+  // 對話自動保存：小資料 localStorage，大資料 IndexedDB；不保存 API Key。
+  const CHAT_SAVE_KEY = "groupchat_v9_conversation";
+  const CHAT_DB_NAME = "groupchat_conversation_db";
+  const CHAT_DB_STORE = "snapshots";
+  const CHAT_LARGE_LIMIT = 150 * 1024; // UTF-8 bytes
+  let chatSaveReady = false;
+  let chatSavePending = Promise.resolve();
+  let chatSaveRevision = 0;
+  let chatSaveErrorShown = false;
+  function openChatDB() {
+    return new Promise((resolve, reject) => {
+      if (!window.indexedDB) return reject(new Error("IndexedDB 不可用"));
+      const req = indexedDB.open(CHAT_DB_NAME, 1);
+      req.onupgradeneeded = () => {
+        if (!req.result.objectStoreNames.contains(CHAT_DB_STORE)) req.result.createObjectStore(CHAT_DB_STORE);
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => reject(req.error || new Error("IndexedDB 開啟失敗"));
+      req.onblocked = () => reject(new Error("IndexedDB 被其他分頁阻擋"));
+    });
+  }
+  async function chatDbOperation(mode, action) {
+    const db = await openChatDB();
+    try {
+      return await new Promise((resolve, reject) => {
+        const tx = db.transaction(CHAT_DB_STORE, mode);
+        const req = action(tx.objectStore(CHAT_DB_STORE));
+        let result;
+        req.onsuccess = () => { result = req.result; };
+        req.onerror = () => reject(req.error);
+        tx.oncomplete = () => resolve(result);
+        tx.onerror = () => reject(tx.error);
+        tx.onabort = () => reject(tx.error || new Error("IndexedDB 交易中止"));
+      });
+    } finally { db.close(); }
+  }
+  function chatSnapshot() {
+    return {
+      version: 1, savedAt: Date.now(),
+      transcript: transcript.map(t => ({...t})),
+      observerNotes: observerNotes.map(n => ({...n})),
+      humanTurnCount, lastEvalIdx
+    };
+  }
+  function reportChatSaveError(error) {
+    console.error("對話自動保存失敗：", error);
+    if (!chatSaveErrorShown) {
+      chatSaveErrorShown = true;
+      setStatus("對話自動保存失敗，請先匯出 .md 備份：" + error.message);
+    }
+  }
+  async function writeChatSnapshot(snapshot) {
+    const text = JSON.stringify(snapshot);
+    const bytes = new TextEncoder().encode(text).length;
+    if (bytes <= CHAT_LARGE_LIMIT) {
+      try {
+        localStorage.setItem(CHAT_SAVE_KEY, text);
+        try { await chatDbOperation("readwrite", store => store.delete("current")); }
+        catch (err) { console.warn("舊 IndexedDB 備份清理失敗", err); }
+        return;
+      } catch (err) { console.warn("localStorage 不可寫入，改用 IndexedDB", err); }
+    }
+    // 先寫入新資料，成功後才清除舊 localStorage，避免遺失唯一備份。
+    await chatDbOperation("readwrite", store => store.put(snapshot, "current"));
+    try { localStorage.removeItem(CHAT_SAVE_KEY); }
+    catch (err) { console.warn("舊 localStorage 備份清理失敗", err); }
+  }
+  function saveConversation() {
+    if (!chatSaveReady) return chatSavePending;
+    const snapshot = chatSnapshot();
+    const revision = ++chatSaveRevision;
+    chatSavePending = chatSavePending.catch(() => {}).then(async () => {
+      if (revision !== chatSaveRevision) return;
+      await writeChatSnapshot(snapshot);
+    }).catch(reportChatSaveError);
+    return chatSavePending;
+  }
+  function validateChatSnapshot(data) {
+    return data && data.version === 1 && Array.isArray(data.transcript) &&
+      Array.isArray(data.observerNotes) &&
+      data.transcript.every(t => t && ["human", "ai1", "ai2", "ai3"].includes(t.speakerKey) &&
+        typeof t.speakerName === "string" && typeof t.content === "string") &&
+      data.observerNotes.every(n => n && typeof n.note === "string") &&
+      Number.isSafeInteger(data.humanTurnCount) && data.humanTurnCount >= 0 &&
+      Number.isSafeInteger(data.lastEvalIdx) && data.lastEvalIdx >= 0 && data.lastEvalIdx <= data.transcript.length;
+  }
+  function renderSavedConversation() {
+    $("chatStream").replaceChildren();
+    $("observerStream").replaceChildren();
+    transcript.forEach(t => {
+      const meta = t.speakerKey === "human"
+        ? `第 ${t.round} 輪 | ${t.speakerName}` : t.speakerName;
+      appendMessage("chatStream", t.speakerKey, meta, t.content);
+    });
+    observerNotes.forEach(n => appendMessage("observerStream", "observer",
+      `第 ${n.afterRound} 輪後 | AI-4 評價`, n.note));
+    $("turnCounter").textContent = `本人發言輪數：${humanTurnCount}`;
+    $("noteCounter").textContent = `評價次數：${observerNotes.length}`;
+  }
+  async function restoreSavedConversation() {
+    setBusy(true);
+    try {
+      let local = null;
+      try { local = JSON.parse(localStorage.getItem(CHAT_SAVE_KEY) || "null"); }
+      catch (err) { console.warn("localStorage 對話資料無法解析", err); }
+      let indexed = null;
+      try { indexed = await chatDbOperation("readonly", store => store.get("current")); }
+      catch (err) { console.warn("IndexedDB 讀取失敗", err); }
+      const candidates = [local, indexed].filter(validateChatSnapshot);
+      candidates.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
+      const saved = candidates[0];
+      if (saved) {
+        transcript = saved.transcript;
+        observerNotes = saved.observerNotes;
+        humanTurnCount = saved.humanTurnCount;
+        lastEvalIdx = saved.lastEvalIdx;
+        renderSavedConversation();
+        setStatus(`已自動還原 ${transcript.length} 則對話與 ${observerNotes.length} 次評價`);
+      }
+    } finally {
+      chatSaveReady = true;
+      setBusy(false);
+    }
+  }
   const CONFIG_IDS = [
     "keyGrok", "keyDeepseek", "keyGemini", "sceneContext", "humanName", "humanProfile", "openingTopics", "chatFontSize", "evalEvery", "recentWindow",
     "nameAi1", "providerAi1", "modelAi1", "urlAi1", "customKeyAi1", "promptAi1",
@@ -834,6 +958,7 @@
         content: reply
       });
       appendMessage("chatStream", `ai${i}`, `${cfg.name} · ${cfg.providerLabel} (${cfg.model})`, reply);
+      saveConversation();
     }
   }
 
@@ -881,6 +1006,7 @@
         content: text
       });
       appendMessage("chatStream", "human", `第 ${humanTurnCount} 輪 | ${getHumanName()}`, text);
+      saveConversation();
       $("humanReplyInput").value = "";
 
       await runThreeAIsTurn(false);
@@ -939,6 +1065,7 @@ ${batchText}
     observerNotes.push({ afterRound: humanTurnCount, note });
     $("noteCounter").textContent = `評價次數：${observerNotes.length}`;
     appendMessage("observerStream", "observer", `第 ${humanTurnCount} 輪後 | ${cfg4.name} · ${cfg4.providerLabel} (${cfg4.model})`, note);
+    saveConversation();
   }
 
   $("btnSendHuman").addEventListener("click", handleHumanReply);
@@ -1165,6 +1292,7 @@ ${batchText}
 
     $("turnCounter").textContent = `本人發言輪數：${humanTurnCount}`;
     $("noteCounter").textContent = `評價次數：${observerNotes.length}`;
+    saveConversation();
   }
 
   $("fileImportMd").addEventListener("change", (e) => {
@@ -1262,6 +1390,7 @@ ${batchText}
     $("turnCounter").textContent = "本人發言輪數：0";
     $("noteCounter").textContent = "評價次數：0";
     setStatus("已重置");
+    saveConversation();
   });
 
     $("btnToggleConfig").addEventListener("click", () => {
@@ -1287,6 +1416,12 @@ ${batchText}
   }
   loadConfig();
   initAvatars();
+  restoreSavedConversation().catch(err => {
+    console.error("對話還原失敗", err);
+    chatSaveReady = true;
+    setBusy(false);
+    setStatus("對話還原失敗，請檢查瀏覽器儲存權限或匯入 .md 紀錄");
+  });
 </script>
 </body>
 </html>
