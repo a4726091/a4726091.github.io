@@ -238,6 +238,19 @@
     #shareDialog::backdrop {background:#0009;}
     #shareDialog textarea {width:100%;min-height:170px;background:var(--bg);color:var(--text);border:1px solid var(--border);padding:8px;}
     #shareDialog button {margin:5px;}
+    /* AI-4 Markdown 閱讀與複製工具 */
+    .observer .msg-body { white-space:normal; overflow-wrap:anywhere; }
+    .observer .msg-body h1,.observer .msg-body h2,.observer .msg-body h3 { margin:13px 0 7px; line-height:1.4; }
+    .observer .msg-body h1 {font-size:1.35em} .observer .msg-body h2 {font-size:1.2em} .observer .msg-body h3 {font-size:1.08em}
+    .observer .msg-body p {margin:7px 0} .observer .msg-body ul,.observer .msg-body ol {padding-left:24px;margin:7px 0}
+    .observer .msg-body li {margin:3px 0} .observer .msg-body blockquote {border-left:3px solid var(--observer);margin:8px 0;padding:4px 12px;color:var(--muted)}
+    .observer .msg-body pre {white-space:pre-wrap;overflow-wrap:anywhere;background:#0f1117;padding:10px;border-radius:6px}
+    .observer .msg-body code {background:#252a38;padding:1px 4px;border-radius:4px}
+    .observer .msg-body hr {border:0;border-top:1px solid var(--border);margin:12px 0}
+    .observer .msg-body a {color:#9cb4ff}
+    .observer-tools {display:flex;justify-content:flex-end;margin-top:8px;border-top:1px solid var(--border);padding-top:5px}
+    .observer-copy {padding:3px 7px;font-size:12px;background:transparent;display:inline-flex;gap:4px;align-items:center}
+    .msg-time {text-align:right;font-size:10px;color:var(--muted);margin-top:7px;font-variant-numeric:tabular-nums}
   </style>
 </head>
 <body>
@@ -667,7 +680,7 @@
     transcript.forEach(t => {
       const meta = t.speakerKey === "human"
         ? `第 ${t.round} 輪 | ${t.speakerName}` : t.speakerName;
-      appendMessage("chatStream", t.speakerKey, meta, t.content, t.attachmentIds);
+      appendMessage("chatStream", t.speakerKey, meta, t.content, t.attachmentIds, t.timestamp);
     });
     observerNotes.forEach(n => appendMessage("observerStream", "observer",
       `第 ${n.afterRound} 輪後 | AI-4 評價`, n.note));
@@ -974,14 +987,67 @@
     $("statusText").textContent = text;
   }
 
-  function appendMessage(containerId, cssClass, meta, content) {
+  function nowTimestamp() { return new Date().toISOString(); }
+  function formatTimestamp(value) {
+    if (!value || !Number.isFinite(Date.parse(value))) return "";
+    return new Intl.DateTimeFormat("zh-TW", {year:"numeric",month:"2-digit",day:"2-digit",hour:"2-digit",minute:"2-digit",second:"2-digit",hour12:false}).format(new Date(value));
+  }
+  // 安全 Markdown 子集：先逸出 HTML，再處理常見格式，避免 AI 回覆注入 HTML/JS。
+  function escapeHtml(value) {
+    return String(value).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;").replace(/"/g,"&quot;").replace(/'/g,"&#39;");
+  }
+  function inlineMarkdown(raw) {
+    let text=escapeHtml(raw);
+    const codes=[];
+    text=text.replace(/`([^`]+)`/g,(_,code)=>{codes.push("<code>"+code+"</code>");return "@@INLINECODE"+(codes.length-1)+"@@";});
+    text=text.replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>").replace(/__(.+?)__/g,"<strong>$1</strong>");
+    text=text.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g,"<em>$1</em>");
+    text=text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,(_,label,url)=>`<a href="${url.replace(/&quot;/g,"")}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    return text.replace(/@@INLINECODE(\d+)@@/g,(_,n)=>codes[Number(n)]);
+  }
+  function renderMarkdown(raw) {
+    const lines=String(raw).replace(/\r\n?/g,"\n").split("\n");
+    const out=[];let list=null,code=false,codeLines=[];
+    function closeList(){if(list){out.push(`</${list}>`);list=null;}}
+    for(const line of lines){
+      if(/^\s*```/.test(line)){
+        closeList();if(code){out.push("<pre><code>"+escapeHtml(codeLines.join("\n"))+"</code></pre>");codeLines=[];}code=!code;continue;
+      }
+      if(code){codeLines.push(line);continue;}
+      if(!line.trim()){closeList();continue;}
+      const heading=line.match(/^\s{0,3}(#{1,6})\s+(.+)$/);
+      if(heading){closeList();const n=Math.min(3,heading[1].length);out.push(`<h${n}>${inlineMarkdown(heading[2])}</h${n}>`);continue;}
+      if(/^\s*(---+|\*\*\*+)\s*$/.test(line)){closeList();out.push("<hr>");continue;}
+      const bullet=line.match(/^\s*[-*+]\s+(.+)$/),ordered=line.match(/^\s*\d+[.)]\s+(.+)$/);
+      if(bullet||ordered){const kind=bullet?"ul":"ol";if(list!==kind){closeList();out.push(`<${kind}>`);list=kind;}out.push(`<li>${inlineMarkdown((bullet||ordered)[1])}</li>`);continue;}
+      closeList();const quote=line.match(/^\s*>\s?(.*)$/);
+      if(quote)out.push(`<blockquote>${inlineMarkdown(quote[1])}</blockquote>`);
+      else out.push(`<p>${inlineMarkdown(line)}</p>`);
+    }
+    closeList();if(code)out.push("<pre><code>"+escapeHtml(codeLines.join("\n"))+"</code></pre>");
+    return out.join("\n");
+  }
+  async function copyRawText(text,button) {
+    try {
+      if(navigator.clipboard && window.isSecureContext) await navigator.clipboard.writeText(text);
+      else {
+        const input=document.createElement("textarea");input.value=text;input.style.position="fixed";input.style.opacity="0";
+        document.body.appendChild(input);input.select();const ok=document.execCommand("copy");input.remove();
+        if(!ok)throw new Error("瀏覽器不允許複製");
+      }
+      button.textContent="✓ 已複製";setTimeout(()=>{if(button.isConnected)button.textContent="▢ 複製原文";},1800);
+    } catch(err){alert("複製失敗："+err.message);}
+  }
+  function appendMessage(containerId, cssClass, meta, content, attachmentIds, timestamp) {
     const box = document.createElement("div");
     box.className = `msg ${cssClass}`;
     const metaEl = document.createElement("div");
     metaEl.className = "msg-meta";
     metaEl.textContent = meta;
     const bodyEl = document.createElement("div");
-    bodyEl.textContent = content;
+    bodyEl.className = "msg-body";
+    if(containerId === "observerStream") bodyEl.innerHTML = renderMarkdown(content);
+    else bodyEl.textContent = content;
     if (containerId === "chatStream") {
       const line = document.createElement("div");
       line.className = "msg-line";
@@ -991,9 +1057,16 @@
       contentBox.append(metaEl, bodyEl);
       line.append(avatar, contentBox);
       box.appendChild(line);
-      if(arguments.length>4 && arguments[4]?.length) renderAttachments(contentBox,arguments[4]);
+      if(attachmentIds?.length) renderAttachments(contentBox,attachmentIds);
+      const dateText=formatTimestamp(timestamp);
+      if(dateText){const time=document.createElement("div");time.className="msg-time";time.textContent=dateText;time.title="訊息時間";contentBox.append(time);}
     } else {
       box.append(metaEl, bodyEl);
+      const tools=document.createElement("div");tools.className="observer-tools";
+      const copy=document.createElement("button");copy.type="button";copy.className="observer-copy";
+      copy.textContent="▢ 複製原文";copy.title="複製 AI-4 原始 Markdown 文字";
+      copy.addEventListener("click",()=>copyRawText(content,copy));
+      tools.append(copy);box.append(tools);
     }
     const stream = $(containerId);
     stream.appendChild(box);
@@ -1118,9 +1191,10 @@
         round: humanTurnCount,
         speakerKey: `ai${i}`,
         speakerName: cfg.name,
-        content: reply
-      });
-      appendMessage("chatStream", `ai${i}`, `${cfg.name} · ${cfg.providerLabel} (${cfg.model})`, reply);
+                  content: reply,
+          timestamp: nowTimestamp()
+        });
+        appendMessage("chatStream", `ai${i}`, `${cfg.name} · ${cfg.providerLabel} (${cfg.model})`, reply, null, transcript[transcript.length-1].timestamp);
       saveConversation();
     }
   }
@@ -1175,9 +1249,10 @@
         speakerKey: "human",
         speakerName: getHumanName(),
                   content: text || "（分享附件）",
-          attachmentIds
-        });
-        appendMessage("chatStream", "human", `第 ${humanTurnCount} 輪 | ${getHumanName()}`, text || "（分享附件）",attachmentIds);
+                      attachmentIds,
+            timestamp: nowTimestamp()
+          });
+          appendMessage("chatStream", "human", `第 ${humanTurnCount} 輪 | ${getHumanName()}`, text || "（分享附件）",attachmentIds,transcript[transcript.length-1].timestamp);
       saveConversation();
       $("humanReplyInput").value = "";
 
@@ -1218,7 +1293,7 @@
 
     const batchLines=[];
     for(const x of batch){
-      let line=`[${x.speakerName}]：${x.content}`;
+              let line=`[${x.speakerName}${x.timestamp ? "｜"+formatTimestamp(x.timestamp) : "｜時間未記錄"}]：${x.content}`;
       for(const id of x.attachmentIds||[]){const a=await getAttachment(id);if(a)line+=`\n【附件 ${a.name}】${a.kind==="image"?(a.description||"圖片未分析"):a.text.slice(0,10000)}`;}
       batchLines.push(line);
     }
@@ -1290,7 +1365,7 @@ ${batchText}
     });
     md += "## 二、 完整群聊逐字稿\n\n";
     transcript.forEach((t) => {
-      md += `- **[${t.speakerName}]**：${t.content.replace(/\n/g, "\n  ")}\n`;
+      md += `- **[${t.speakerName}${t.timestamp ? "｜"+formatTimestamp(t.timestamp) : ""}]**：${t.content.replace(/\n/g, "\n  ")}\n`;
     });
 
     const blob = new Blob([md], { type: "text/markdown;charset=utf-8" });
@@ -1415,16 +1490,20 @@ ${batchText}
         flushNote();
         flushMsg();
         section = "transcript";
-        const speakerName = msgMatch[1].trim();
-        const speakerKey = resolveSpeakerKey(speakerName);
+                  const rawSpeaker = msgMatch[1].trim();
+          const timeParts=rawSpeaker.match(/^(.*?)｜(\d{4}\/\d{2}\/\d{2}\s+\d{2}:\d{2}:\d{2})$/);
+          const speakerName = timeParts ? timeParts[1] : rawSpeaker;
+          const importedTime=timeParts ? timeParts[2].replace(/^(\d{4})\/(\d{2})\/(\d{2})\s+/,"$1-$2-$3T") : null;
+          const speakerKey = resolveSpeakerKey(speakerName);
         if (speakerKey === "human") {
           roundCounter += 1;
         }
         currentMsg = {
           round: roundCounter,
           speakerKey,
-          speakerName,
-          content: msgMatch[2]
+                      speakerName,
+            timestamp: importedTime && Number.isFinite(Date.parse(importedTime)) ? new Date(importedTime).toISOString() : undefined,
+            content: msgMatch[2]
         };
       } else if (section === "transcript" && currentMsg) {
         // 處理多行訊息內容（去除匯出時加的兩格縮排）
@@ -1469,9 +1548,9 @@ ${batchText}
 
     transcript.forEach((item) => {
       if (item.speakerKey === "human") {
-        appendMessage("chatStream", "human", `第 ${item.round} 輪 | ${item.speakerName}（已匯入）`, item.content,item.attachmentIds);
+        appendMessage("chatStream", "human", `第 ${item.round} 輪 | ${item.speakerName}（已匯入）`, item.content,item.attachmentIds,item.timestamp);
       } else {
-        appendMessage("chatStream", item.speakerKey, `${item.speakerName}（已匯入）`, item.content);
+        appendMessage("chatStream", item.speakerKey, `${item.speakerName}（已匯入）`, item.content,null,item.timestamp);
       }
     });
 
