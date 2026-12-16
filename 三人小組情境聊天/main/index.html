@@ -1410,29 +1410,71 @@
           msgs.push({ role: "user", content: instructionPrompt + `\n提醒：與使用者說話時請稱呼「${humanName}」，不要稱呼「本人」。` });
           return msgs;
   }
+  // V12.1: Attachments stay beside their original transcript entry.
+  // Only a newly shared image in the current reply cycle is sent as raw image data.
+  // Older images remain readable as dated summaries, not as newly uploaded photos.
+  function historicalImageContext(item, attachment) {
+    const round = Number.isSafeInteger(item.round) ? `第 ${item.round} 輪` : "先前輪次";
+    const time = item.timestamp ? formatTimestamp(item.timestamp) : "時間未記錄";
+    const summary = attachment.description || "這張歷史圖片尚無可用的分析摘要";
+    return `【歷史圖片紀錄｜${round}｜${time}｜${item.speakerName}】` +
+      `\n檔名：${attachment.name}\n原先的分享文字：${item.content}` +
+      `\n當時圖片摘要：${summary}` +
+      `\n這是先前分享的圖片，不代表本輪新增照片。請勿把模擬圖說成實拍、` +
+      `把準備購買說成已收到實品；只有使用者明確告知時才能更新事件狀態。`;
+  }
   async function buildMultimodalMessages(actorKey, actorName, hint) {
-    const msgs=buildGroupMessagesForActor(actorKey,actorName,hint);
-    const recent=transcript.slice(-(parseInt($("recentWindow").value,10)||14));
-    for(const item of recent){
-      if(!item.attachmentIds?.length)continue;
-      for(const id of item.attachmentIds){
-        const a=await getAttachment(id);if(!a)continue;
-        if(a.kind==="text"){
-          msgs.splice(msgs.length-1,0,{role:"user",content:`【${item.speakerName}分享文字：${a.name}】\n${a.text.slice(0,30000)}`});
-        }else if(a.kind==="image"){
-          const description=a.description||"圖片尚未成功分析";
-          msgs.splice(msgs.length-1,0,{role:"user",content:`【${item.speakerName}分享圖片 ${a.name}，附件ID ${a.id}】\n${description}`});
-          const index=Number(actorKey.slice(-1));
-          if($("visionAi"+index).value==="yes"){
-            const url=await dataUrlFromBlob(a.blob);
-            msgs.splice(msgs.length-1,0,{role:"user",content:[
-              {type:"text",text:`這是${item.speakerName}分享的圖片 ${a.name}。請根據圖片和群聊自然回覆。`},
-              {type:"image_url",image_url:{url}}
-            ]});
+    const msgs = buildGroupMessagesForActor(actorKey, actorName, hint);
+    const win = parseInt($("recentWindow").value, 10) || 14;
+    const recent = transcript.slice(-win);
+    // This is a new attachment only while the three AI friends are replying to
+    // that same human turn. After AI-3 replies, a manual continue is no longer new.
+    const latestHumanIndex = transcript.findLastIndex(t => t.speakerKey === "human");
+    const latestHuman = latestHumanIndex >= 0 ? transcript[latestHumanIndex] : null;
+    const cycleFinished = latestHumanIndex >= 0 &&
+      transcript.slice(latestHumanIndex + 1).some(t => t.speakerKey === "ai3");
+    const activeImageIds = new Set(
+      latestHuman && !cycleFinished && latestHuman.round === humanTurnCount
+        ? (latestHuman.attachmentIds || []) : []
+    );
+    // The first message is the scene, the last message is the speaking hint.
+    // Keep all attachment context adjacent to its own transcript message.
+    let messageIndex = 1;
+    for (const item of recent) {
+      messageIndex += 1; // Skip this transcript entry, already present in msgs.
+      for (const id of item.attachmentIds || []) {
+        const attachment = await getAttachment(id);
+        if (!attachment) continue;
+        if (attachment.kind === "text") {
+          msgs.splice(messageIndex++, 0, {
+            role: "user",
+            content: `【${item.speakerName}在第 ${item.round} 輪分享的文字：${attachment.name}】\n${attachment.text.slice(0, 30000)}`
+          });
+        } else if (attachment.kind === "image") {
+          const isNew = item === latestHuman && activeImageIds.has(id);
+          const summary = isNew
+            ? `【本輪新分享圖片摘要｜第 ${item.round} 輪】${attachment.name}\n${attachment.description || "圖片尚無摘要"}`
+            : historicalImageContext(item, attachment);
+          msgs.splice(messageIndex++, 0, {role: "user", content: summary});
+          const index = Number(actorKey.slice(-1));
+          if (isNew && $("visionAi" + index).value === "yes") {
+            const url = await dataUrlFromBlob(attachment.blob);
+            msgs.splice(messageIndex++, 0, {
+              role: "user",
+              content: [
+                {type: "text", text: `【本輪新圖片｜第 ${item.round} 輪】${item.speakerName}剛分享 ${attachment.name}。` +
+                  `請依圖片和目前對話自然回覆；這張圖片的描述不代表已購買、已收貨或已實拍。`},
+                {type: "image_url", image_url: {url}}
+              ]
+            });
           }
         }
       }
     }
+    // Explicitly anchor the current state after all chronological messages.
+    msgs[msgs.length - 1].content +=
+      "\n【圖片時序提醒】歷史附件只是先前對話背景，不是本輪新照片。" +
+      "沒有新的圖片就不要聲稱剛看到新自拍或實拍；AI 模擬圖、購買意向、已下單、已收貨必須區分。";
     return msgs;
   }
   function setBusy(busy) {
