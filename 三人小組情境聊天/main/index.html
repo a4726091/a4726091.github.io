@@ -79,7 +79,7 @@
     #configPanel.hidden { display: none !important; }
   /* 收合設定時只保留兩個面板切換按鈕 */
   header.config-collapsed > h1,
-  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#statusText) { display: none !important; }
+  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#btnRooms):not(#statusText) { display: none !important; }
   header.config-collapsed #statusText { display: inline-block; order: 3; flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
   header.config-collapsed { padding: 6px 10px; gap: 0; }
   header.config-collapsed .controls { width: 100%; gap: 8px; justify-content: flex-start; }
@@ -274,6 +274,7 @@
   <h1>三人小組情境聊天 × 第 4 AI 觀察評價控制台</h1>
   <div class="controls">
     <span id="statusText">就緒</span>
+    <button id="btnRooms" type="button">☰ 聊天室</button>
     <button id="btnToggleConfig" type="button" aria-controls="configPanel" aria-expanded="true">完全收合設定</button>
     <button id="btnStartScene" class="primary">開場：讓 3 位 AI 先聊起來</button>
     <button id="btnContinueAI">讓 AI 繼續接話一輪</button><button id="btnRetry" type="button">重試未完成回覆</button>
@@ -596,6 +597,15 @@
       </form>
       <div id="memoryList"></div>
     </dialog>
+    <dialog id="roomsDialog" class="rooms-dialog"><div class="rooms-head"><strong>💬 聊天室</strong><button id="roomsClose" type="button">關閉</button></div>
+      <div class="rooms-actions"><button id="roomsAdd" type="button" class="primary">＋ 新增聊天室</button></div>
+      <div id="roomsList"></div><p class="hint">不同聊天室的對話、圖片引用與 AI-4 評價分開保存；三位朋友的長期記憶共用。</p>
+    </dialog>
+    <style>
+    .rooms-dialog{background:var(--panel,#1d2230);color:var(--text,#eee);border:1px solid var(--border,#555);border-radius:14px;width:min(92vw,520px);max-height:85vh;padding:18px}
+    .rooms-dialog::backdrop{background:#0009}.rooms-head,.rooms-actions,.room-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+    .room-row{padding:10px;border:1px solid var(--border,#555);border-radius:10px}.room-info{min-width:0;flex:1}.room-info small{display:block;opacity:.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.room-row button{padding:7px}.room-active{border-color:#739aff}.rooms-dialog .hint{font-size:12px;opacity:.7}
+    </style>
     <script>
   const $ = (id) => document.getElementById(id);
 
@@ -716,15 +726,84 @@
     try { localStorage.removeItem(CHAT_SAVE_KEY); }
     catch (err) { console.warn("舊 localStorage 備份清理失敗", err); }
   }
+  // V13: 房間資料與舊版單一對話備份分開保存；寫入依序排隊，避免跨房覆寫。
+  const ROOMS_DB = "groupchat_v13_rooms", ROOMS_STORE = "rooms", ACTIVE_ROOM_KEY = "groupchat_v13_active_room";
+  let activeRoomId = null, roomIndex = [], roomChanging = false;
+  function roomsOp(mode, action) {
+    return new Promise((resolve,reject)=>{
+      const req=indexedDB.open(ROOMS_DB,1);
+      req.onupgradeneeded=()=>{if(!req.result.objectStoreNames.contains(ROOMS_STORE))req.result.createObjectStore(ROOMS_STORE,{keyPath:"id"});};
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>{
+        const db=req.result,tx=db.transaction(ROOMS_STORE,mode),op=action(tx.objectStore(ROOMS_STORE));
+        op.onerror=()=>reject(op.error);tx.onerror=()=>reject(tx.error);
+        tx.oncomplete=()=>{const value=op.result;db.close();resolve(value);};
+      };
+    });
+  }
+  function roomSnapshot(id=activeRoomId){
+    return {...chatSnapshot(),id,name:roomIndex.find(r=>r.id===id)?.name||"聊天室",scene:$("sceneContext").value,opening:$("openingTopics").value,
+      lastAutoMemoryTurn,unfinishedTurn,updatedAt:Date.now()};
+  }
   function saveConversation() {
-    if (!chatSaveReady) return chatSavePending;
-    const snapshot = chatSnapshot();
-    const revision = ++chatSaveRevision;
-    chatSavePending = chatSavePending.catch(() => {}).then(async () => {
-      if (revision !== chatSaveRevision) return;
-      await writeChatSnapshot(snapshot);
-    }).catch(reportChatSaveError);
+    if(!chatSaveReady||!activeRoomId||roomChanging)return chatSavePending;
+    const snapshot=roomSnapshot(), id=activeRoomId;
+    chatSavePending=chatSavePending.catch(()=>{}).then(()=>roomsOp("readwrite",store=>store.put(snapshot))).catch(reportChatSaveError);
     return chatSavePending;
+  }
+  async function readLegacySnapshot(){
+    let local=null,indexed=null;
+    try{local=JSON.parse(localStorage.getItem(CHAT_SAVE_KEY)||"null");}catch(e){console.warn(e);}
+    try{indexed=await chatDbOperation("readonly",store=>store.get("current"));}catch(e){console.warn(e);}
+    return [local,indexed].filter(validateChatSnapshot).sort((a,b)=>(b.savedAt||0)-(a.savedAt||0))[0]||null;
+  }
+  async function refreshRoomIndex(){roomIndex=await roomsOp("readonly",store=>store.getAll());roomIndex.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));}
+  function applyRoom(room){
+    transcript=room.transcript||[];observerNotes=room.observerNotes||[];
+    humanTurnCount=room.humanTurnCount||0;lastEvalIdx=room.lastEvalIdx||0;
+    lastAutoMemoryTurn=room.lastAutoMemoryTurn??-1;
+    unfinishedTurn=room.unfinishedTurn||null;
+    $("sceneContext").value=room.scene??$("sceneContext").defaultValue;
+    $("openingTopics").value=room.opening??$("openingTopics").defaultValue;
+    pendingAttachment=null;showPending();renderSavedConversation();
+  }
+  async function changeRoom(id){
+    if(roomChanging||id===activeRoomId)return;
+    const outgoing=activeRoomId?roomSnapshot():null;
+    roomChanging=true;
+    try{
+      invalidateConversation();setBusy(false);
+      await chatSavePending.catch(()=>{});
+      if(outgoing)await roomsOp("readwrite",store=>store.put(outgoing));
+      const room=await roomsOp("readonly",store=>store.get(id));
+      if(!room)throw Error("找不到聊天室");
+      activeRoomId=id;localStorage.setItem(ACTIVE_ROOM_KEY,id);applyRoom(room);
+      setStatus(`已切換聊天室：${room.name}`);
+      await refreshRoomIndex();renderRoomList();
+    }catch(e){setStatus("切換聊天室失敗："+e.message);}finally{roomChanging=false;}
+  }
+  function renderRoomList(){
+    const list=$("roomsList");list.replaceChildren();
+    for(const room of roomIndex){
+      const row=document.createElement("div");row.className="room-row"+(room.id===activeRoomId?" room-active":"");
+      const info=document.createElement("div");info.className="room-info";
+      const title=document.createElement("strong");title.textContent=(room.id===activeRoomId?"● ":"")+room.name;
+      const small=document.createElement("small");small.textContent=`${room.humanTurnCount||0} 輪 · ${new Date(room.updatedAt||Date.now()).toLocaleString()} · ${(room.transcript?.at(-1)?.content||"尚無訊息").slice(0,36)}`;
+      info.append(title,small);row.append(info);
+      const open=document.createElement("button");open.textContent="開啟";open.disabled=room.id===activeRoomId;open.onclick=async()=>{await changeRoom(room.id);$("roomsDialog").close();};
+      const rename=document.createElement("button");rename.textContent="改名";rename.onclick=async()=>{
+        const name=prompt("聊天室名稱",room.name)?.trim();if(!name||name===room.name)return;
+        await roomsOp("readwrite",store=>store.put({...room,name:name.slice(0,80)}));await refreshRoomIndex();renderRoomList();};
+      row.append(open,rename);list.append(row);
+    }
+  }
+  async function addRoom(){
+    if(roomChanging)return;
+    const name=prompt("新聊天室名稱","新話題")?.trim();if(!name)return;
+    const id="room_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);
+    const room={id,name:name.slice(0,80),version:1,transcript:[],observerNotes:[],humanTurnCount:0,lastEvalIdx:0,
+      scene:$("sceneContext").value,opening:$("openingTopics").value,lastAutoMemoryTurn:-1,unfinishedTurn:null,updatedAt:Date.now()};
+    await roomsOp("readwrite",store=>store.put(room));await refreshRoomIndex();await changeRoom(id);$("roomsDialog").close();
   }
   function validateChatSnapshot(data) {
     return data && data.version === 1 && Array.isArray(data.transcript) &&
@@ -750,28 +829,21 @@
   }
   async function restoreSavedConversation() {
     setBusy(true);
-    try {
-      let local = null;
-      try { local = JSON.parse(localStorage.getItem(CHAT_SAVE_KEY) || "null"); }
-      catch (err) { console.warn("localStorage 對話資料無法解析", err); }
-      let indexed = null;
-      try { indexed = await chatDbOperation("readonly", store => store.get("current")); }
-      catch (err) { console.warn("IndexedDB 讀取失敗", err); }
-      const candidates = [local, indexed].filter(validateChatSnapshot);
-      candidates.sort((a, b) => (b.savedAt || 0) - (a.savedAt || 0));
-      const saved = candidates[0];
-      if (saved) {
-        transcript = saved.transcript;
-        observerNotes = saved.observerNotes;
-        humanTurnCount = saved.humanTurnCount;
-        lastEvalIdx = saved.lastEvalIdx;
-        renderSavedConversation();
-        setStatus(`已自動還原 ${transcript.length} 則對話與 ${observerNotes.length} 次評價`);
+    try{
+      await refreshRoomIndex();
+      if(!roomIndex.length){
+        const legacy=await readLegacySnapshot();
+        const room={...(legacy||{version:1,transcript:[],observerNotes:[],humanTurnCount:0,lastEvalIdx:0}),
+          id:"room_default",name:"原本的聊天",scene:$("sceneContext").value,opening:$("openingTopics").value,
+          lastAutoMemoryTurn:-1,unfinishedTurn:null,updatedAt:Date.now()};
+        await roomsOp("readwrite",store=>store.put(room));await refreshRoomIndex();
       }
-    } finally {
-      chatSaveReady = true;
-      setBusy(false);
-    }
+      const preferred=localStorage.getItem(ACTIVE_ROOM_KEY);
+      const room=roomIndex.find(r=>r.id===preferred)||roomIndex[0];
+      activeRoomId=room.id;localStorage.setItem(ACTIVE_ROOM_KEY,activeRoomId);
+      applyRoom(room);renderRoomList();
+      setStatus(`已載入「${room.name}」：${transcript.length} 則訊息`);
+    }finally{chatSaveReady=true;setBusy(false);}
   }
   const ATT_DB = "groupchat_v10_attachments";
   let pendingAttachment = null;
@@ -2062,6 +2134,10 @@ ${batchText}
   initAvatars();
   if(location.protocol==="file:")setStatus("提醒：file:// 模式可能無法使用 API 或儲存；建議透過 HTTPS 或 localhost 開啟");
     loadMemories();
+  $("btnRooms").addEventListener("click",async()=>{await refreshRoomIndex();renderRoomList();$("roomsDialog").showModal();});
+  $("roomsClose").addEventListener("click",()=>$("roomsDialog").close());
+  $("roomsAdd").addEventListener("click",()=>addRoom().catch(e=>setStatus("新增聊天室失敗："+e.message)));
+  for(const id of ["sceneContext","openingTopics"]){$(id).addEventListener("change",()=>saveConversation());}
   restoreSavedConversation().catch(err => {
     console.error("對話還原失敗", err);
     chatSaveReady = true;
