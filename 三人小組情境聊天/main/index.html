@@ -79,7 +79,7 @@
     #configPanel.hidden { display: none !important; }
   /* 收合設定時只保留兩個面板切換按鈕 */
   header.config-collapsed > h1,
-  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#statusText):not(#btnContinueAI):not(#btnRetry):not(#btnEvalNow):not(#btnExport):not(#btnExportChatJson) { display: none !important; }
+  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#statusText) { display: none !important; }
   header.config-collapsed #statusText { display: inline-block; order: 3; flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
   header.config-collapsed { padding: 6px 10px; gap: 0; }
   header.config-collapsed .controls { width: 100%; gap: 8px; justify-content: flex-start; }
@@ -872,7 +872,8 @@
   async function describeImage(a) {
     if(a.description)return a.description;
     const index=Number($("visionActor").value);
-    if($("visionAi"+index).value!=="yes")throw new Error("圖片分析模型未啟用圖片能力，請選擇支援原圖的模型");
+    // 共用圖片分析模型獨立於 AI-1～3 是否直接接收原圖的選項。
+    // 由實際 API 回應判斷模型是否支援圖片，不阻擋先前可正常使用的設定。
     const cfg=getActorConfig(index);
     const url=await dataUrlFromBlob(a.blob);
     const result=await callActorLLM(cfg,[{role:"user",content:[
