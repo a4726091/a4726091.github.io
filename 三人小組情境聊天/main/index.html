@@ -79,7 +79,7 @@
     #configPanel.hidden { display: none !important; }
   /* 收合設定時只保留兩個面板切換按鈕 */
   header.config-collapsed > h1,
-  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#statusText) { display: none !important; }
+  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#statusText):not(#btnContinueAI):not(#btnRetry):not(#btnEvalNow):not(#btnExport):not(#btnExportChatJson) { display: none !important; }
   header.config-collapsed #statusText { display: inline-block; order: 3; flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
   header.config-collapsed { padding: 6px 10px; gap: 0; }
   header.config-collapsed .controls { width: 100%; gap: 8px; justify-content: flex-start; }
@@ -276,12 +276,14 @@
     <span id="statusText">就緒</span>
     <button id="btnToggleConfig" type="button" aria-controls="configPanel" aria-expanded="true">完全收合設定</button>
     <button id="btnStartScene" class="primary">開場：讓 3 位 AI 先聊起來</button>
-    <button id="btnContinueAI">讓 AI 繼續接話一輪</button>
+    <button id="btnContinueAI">讓 AI 繼續接話一輪</button><button id="btnRetry" type="button">重試未完成回覆</button>
           <button id="btnMemory" type="button">🧠 朋友記憶庫</button>
       <button id="btnEvalNow">立即觸發 AI-4 評價</button>
     <button id="btnImport">匯入 .md 紀錄</button>
     <input id="fileImportMd" type="file" accept=".md,.txt,text/markdown,text/plain" style="display:none;" />
     <button id="btnExport">匯出 .md 紀錄</button>
+      <button id="btnExportChatJson" type="button">匯出對話 JSON</button>
+      <button id="btnImportChatJson" type="button">匯入對話 JSON</button><input id="fileImportChatJson" type="file" accept=".json,application/json" hidden>
     <button id="btnExportSettings" type="button">匯出設定 JSON</button>
     <button id="btnImportSettings" type="button">匯入設定 JSON</button>
     <input id="fileImportSettings" type="file" accept=".json,application/json" style="display:none;" />
@@ -630,6 +632,22 @@
   let humanTurnCount = 0;
   let lastEvalIdx = 0;
   let isBusy = false;
+  let conversationEpoch = 0;
+  const activeRequests = new Set();
+  let unfinishedTurn = null;
+  function invalidateConversation() {
+    conversationEpoch++;
+    memoryEpoch++;
+    lastAutoMemoryTurn = -1;
+    unfinishedTurn = null;
+    for (const controller of activeRequests) controller.abort();
+    activeRequests.clear();
+  }
+  function ensureEpoch(epoch) {if(epoch!==conversationEpoch)throw new DOMException("對話已重置或匯入，舊請求已取消", "AbortError");}
+  function safeStore(key,value){try{localStorage.setItem(key,value);}catch(e){console.warn("瀏覽器儲存空間不足",e);setStatus("設定未能保存，請匯出設定 JSON 備份");}}
+  function clampSettings(){for(const [id,min,max] of [["recentWindow",4,50],["evalEvery",1,20]]){const el=$(id);const n=Number(el.value);el.value=String(Number.isFinite(n)?Math.max(min,Math.min(max,Math.round(n))):min);}}
+  function downloadFile(name,blob){const url=URL.createObjectURL(blob),a=document.createElement("a");a.href=url;a.download=name;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);}
+
 
   // 對話自動保存：小資料 localStorage，大資料 IndexedDB；不保存 API Key。
   const CHAT_SAVE_KEY = "groupchat_v9_conversation";
@@ -797,7 +815,7 @@
       const canvas=document.createElement("canvas");
       canvas.width=Math.max(1,Math.round(img.naturalWidth*ratio));
       canvas.height=Math.max(1,Math.round(img.naturalHeight*ratio));
-      canvas.getContext("2d").drawImage(img,0,0,canvas.width,canvas.height);
+      const ctx=canvas.getContext("2d");ctx.fillStyle="#fff";ctx.fillRect(0,0,canvas.width,canvas.height);ctx.drawImage(img,0,0,canvas.width,canvas.height);
       const blob=await new Promise(resolve=>canvas.toBlob(resolve,"image/jpeg",0.82));
       if(!blob) throw new Error("圖片轉換失敗");
       return blob;
@@ -854,6 +872,7 @@
   async function describeImage(a) {
     if(a.description)return a.description;
     const index=Number($("visionActor").value);
+    if($("visionAi"+index).value!=="yes")throw new Error("圖片分析模型未啟用圖片能力，請選擇支援原圖的模型");
     const cfg=getActorConfig(index);
     const url=await dataUrlFromBlob(a.blob);
     const result=await callActorLLM(cfg,[{role:"user",content:[
@@ -980,13 +999,14 @@
       if (saved !== null) $(id).value = saved;
       const evt = $(id).tagName === "SELECT" ? "change" : "input";
       $(id).addEventListener(evt, () => {
-        localStorage.setItem("groupchat_v2_" + id, $(id).value);
+        safeStore("groupchat_v2_" + id, $(id).value);
       });
     });
 
           $("chatFontSize").addEventListener("input", applyChatFontSize);
       applyChatFontSize();
       // 綁定供應商下拉切換事件：自動帶入對應端點與預設模型
+    clampSettings();
     [1, 2, 3, 4].forEach((idx) => {
       toggleCustomKeyVisibility(idx);
       $(`providerAi${idx}`).addEventListener("change", (e) => {
@@ -1045,7 +1065,7 @@
     text=text.replace(/`([^`]+)`/g,(_,code)=>{codes.push("<code>"+code+"</code>");return "@@INLINECODE"+(codes.length-1)+"@@";});
     text=text.replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>").replace(/__(.+?)__/g,"<strong>$1</strong>");
     text=text.replace(/(?<!\*)\*([^*\n]+)\*(?!\*)/g,"<em>$1</em>");
-    text=text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,(_,label,url)=>`<a href="${url.replace(/&quot;/g,"")}" target="_blank" rel="noopener noreferrer">${label}</a>`);
+    text=text.replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g,(_,label,url)=>`${label} (${url})`);
     return text.replace(/@@INLINECODE(\d+)@@/g,(_,n)=>codes[Number(n)]);
   }
   function renderMarkdown(raw) {
@@ -1112,39 +1132,30 @@
       tools.append(copy);box.append(tools);
     }
     const stream = $(containerId);
+    const nearBottom=stream.scrollHeight-stream.scrollTop-stream.clientHeight<130;
     stream.appendChild(box);
-    stream.scrollTop = stream.scrollHeight;
+    if(nearBottom)stream.scrollTop=stream.scrollHeight;
   }
 
-  async function callActorLLM(cfg, messages, temperature = 0.8) {
-    if (!cfg.apiKey) {
-      throw new Error(`請先填入「${cfg.name}」所選供應商（${cfg.providerLabel}）的 API Key`);
-    }
-    if (!cfg.url) {
-      throw new Error(`請先填入「${cfg.name}」的 Endpoint URL`);
-    }
-
-    const res = await fetch(cfg.url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "Authorization": `Bearer ${cfg.apiKey}`
-      },
-      body: JSON.stringify({
-        model: cfg.model,
-        temperature,
-        messages: [{ role: "system", content: cfg.sys }, ...messages]
-      })
-    });
-
-    if (!res.ok) {
-      const errText = await res.text();
-      throw new Error(`${cfg.name} (${cfg.providerLabel}) API 錯誤 (${res.status}): ${errText.slice(0, 200)}`);
-    }
-    const data = await res.json();
-    return data.choices[0].message.content.trim();
+  async function callActorLLM(cfg,messages,temperature=0.8,options={}) {
+    if(!cfg.apiKey)throw new Error(`請先填入「${cfg.name}」的 API Key`);
+    if(!cfg.url)throw new Error(`請先填入「${cfg.name}」的 Endpoint URL`);
+    const controller=new AbortController();activeRequests.add(controller);
+    const timeout=setTimeout(()=>controller.abort(),options.timeout||60000);
+    const system=options.systemPrompt===undefined?cfg.sys:options.systemPrompt;
+    try{
+      let res;
+      try{res=await fetch(cfg.url,{method:"POST",signal:controller.signal,
+        headers:{"Content-Type":"application/json","Authorization":`Bearer ${cfg.apiKey}`},
+        body:JSON.stringify({model:cfg.model,temperature,messages:[{role:"system",content:system},...messages]})});}
+      catch(e){if(controller.signal.aborted)throw new Error("請求已取消或超過 60 秒，請重試未完成回覆");throw new Error("網路連線失敗，請確認網路、API Endpoint 與 CORS 設定："+e.message);}
+      if(!res.ok){const detail=(await res.text()).slice(0,350);throw new Error(`${cfg.name} API 錯誤 ${res.status}：${detail}`);}
+      const data=await res.json();const msg=data?.choices?.[0]?.message;
+      const content=typeof msg?.content==="string"?msg.content.trim():Array.isArray(msg?.content)?msg.content.filter(x=>x.type==="text").map(x=>x.text||"").join("\n").trim():"";
+      if(content)return content;
+      throw new Error(`${cfg.name} 未返回可用文字（可能被過濾或模型只返回推理內容），請檢查模型與回應格式`);
+    }finally{clearTimeout(timeout);activeRequests.delete(controller);}
   }
-
   // V12: memory stored separately from transcript, never mixed with settings/API keys.
   const MEMORY_DB = "groupchat_v12_friend_memories";
   const MEMORY_STORE = "friendMemory";
@@ -1215,7 +1226,7 @@
     }).sort((a,b)=>b.score-a.score||Date.parse(b.m.updatedAt)-Date.parse(a.m.updatedAt));
     const core=entries.filter(m=>m.pinned).slice(0,4);
     const selected=[...core];
-    for(const {m} of ranked){if(selected.length>=8)break;if(!selected.some(x=>x.id===m.id))selected.push(m);}
+    for(const {m,score} of ranked){if(selected.length>=8)break;if(score<=0||(!m.pinned&&score<6))continue;if(!selected.some(x=>x.id===m.id))selected.push(m);}
     return selected;
   }
   function memoryPromptFor(aiId) {
@@ -1233,8 +1244,9 @@
     if(!Object.hasOwn(MEMORY_CATEGORIES,category)||content.length<8)return null;
     const confidence=["high","medium","low"].includes(raw.confidence)?raw.confidence:"low";
     const turns=(Array.isArray(raw.sourceTurns)?raw.sourceTurns:[]).map(Number).filter(n=>Number.isSafeInteger(n)&&allowedTurns.includes(n));
-    if(!turns.length)return null;
-    return {category,content,confidence,sourceTurns:[...new Set(turns)].slice(0,30)};
+    const fallback=allowedTurns.filter(n=>Number.isSafeInteger(n)&&n>0);
+    if(!turns.length && !fallback.length)return null;
+    return {category,content,confidence:turns.length?confidence:"low",sourceTurns:[...new Set(turns.length?turns:[fallback[fallback.length-1]])].slice(0,30)};
   }
   function parseMemoryJSON(text) {
     const clean=String(text).trim().replace(/^```(?:json)?\s*/i,"").replace(/```\s*$/,"");
@@ -1244,7 +1256,7 @@
   }
   async function reviewFriendMemory(aiId,batch,epoch) {
     const idx=Number(aiId.slice(-1)),cfg=getActorConfig(idx);
-    const allowedTurns=[...new Set(batch.map(x=>x.round))];
+    const allowedTurns=[...new Set(batch.filter(x=>x.speakerKey==="human").map(x=>x.round))];
     const own=friendMemories.filter(m=>m.aiId===aiId).map(m=>({id:m.id,category:m.category,content:m.content,pinned:m.pinned}));
     const evidence=batch.map(x=>({round:x.round,speaker:x.speakerName,role:x.speakerKey,content:x.content.slice(0,1400)}));
     const prompt=`你是${cfg.name}，請檢查以下群聊是否有值得你自己長期記住的「${getHumanName()}」相關資訊。你只負責自己的記憶，不要替其他 AI 編造印象。\n`+
@@ -1252,7 +1264,7 @@
       `若沒有重要資訊，回傳 {"updates":[]}。最多 3 筆。不要重複已有記憶。已固定記憶不可修改。`+
       `\n每筆格式：{"category":"fact|impression|experience|strategy","content":"簡短繁體中文","confidence":"low|medium|high","sourceTurns":[輪數],"replaceId":"既有記憶 ID 或空字串"}。`+
       `\n只能引用本批次實際存在的輪數。僅輸出 JSON，不要 Markdown。\n【既有記憶】${JSON.stringify(own).slice(0,10000)}\n【本批次對話】${JSON.stringify(evidence).slice(0,14000)}`;
-    const reply=await callActorLLM(cfg,[{role:"user",content:prompt}],0.15);
+    const reply=await callActorLLM(cfg,[{role:"user",content:prompt}],0.15,{systemPrompt:"你是獨立的記憶整理工具。只輸出有效 JSON，格式為 {\"updates\":[]} 或包含 updates 陣列的 JSON，不要角色扮演、不要 Markdown。"});
     const parsed=parseMemoryJSON(reply);
     if(epoch!==memoryEpoch||!memoryReady||!parsed||!Array.isArray(parsed.updates))return 0;
     let changed=0;
@@ -1345,7 +1357,7 @@
     const item={aiId:selectedMemoryAi,category:$("memoryCategory").value,content,confidence:$("memoryConfidence").value,sourceTurns,pinned:$("memoryPinned").checked,updatedAt:new Date().toISOString()};
     const original=friendMemories.find(m=>m.id===editingMemoryId);
     if(original)Object.assign(original,item);
-    else friendMemories.push({id:crypto.randomUUID(),...item});
+    else {if(friendMemories.filter(m=>m.aiId===selectedMemoryAi).length>=200){memorySetStatus("每位朋友最多 200 筆記憶");return;}friendMemories.push({id:crypto.randomUUID(),...item});}
     memoryEpoch++;
     try{await persistMemories();$("memoryEditor").hidden=true;renderMemoryList();memorySetStatus("記憶已保存");}
     catch(err){memorySetStatus("保存失敗："+err.message);}
@@ -1483,38 +1495,44 @@
     $("btnContinueAI").disabled = busy;
     $("btnEvalNow").disabled = busy;
     $("btnSendHuman").disabled = busy;
+    $("btnRetry").disabled = busy;
     $("humanReplyInput").disabled = busy;
   }
 
-  async function runThreeAIsTurn(isOpening = false) {
-    const humanName = getHumanName();
-    const openingTopics = $("openingTopics").value.trim();
-    const hints = [
-      isOpening
-        ? `請從以下開場方向挑選一個適合的話題自然聊起來：${openingTopics || "輕鬆的生活近況"}。不要逐條列出話題，像朋友聊天一樣自然開口。`
-        : `請承接剛才${humanName}或大家的發言，自然接話 1～2 句。`,
-      "請順著剛才的話題自然共鳴或分享自己的小經驗（1～2 句），不要把話說死。",
-      `請接在前面兩人之後補充不同角度或小細節，可以自然邀請${humanName}加入，但不必每輪都追問，避免像訪談（1～3 句）。`
-    ];
-
-    for (let i = 1; i <= 3; i++) {
-      const cfg = getActorConfig(i);
-      setStatus(`${cfg.name}（${cfg.providerLabel} · ${cfg.model}）正在發言...`);
-      const msgs = await buildMultimodalMessages(`ai${i}`, cfg.name, hints[i - 1]);
-      const reply = await callActorLLM(cfg, msgs, 0.85);
-      transcript.push({
-        round: humanTurnCount,
-        speakerKey: `ai${i}`,
-        speakerName: cfg.name,
-                  content: reply,
-          timestamp: nowTimestamp()
-        });
-        appendMessage("chatStream", `ai${i}`, `${cfg.name} · ${cfg.providerLabel} (${cfg.model})`, reply, null, transcript[transcript.length-1].timestamp);
-      saveConversation();
-          }
-      if(humanTurnCount>0) scheduleMemoryReview(transcript.slice(-12));
+  async function runThreeAIsTurn(isOpening=false,forceNewCycle=false){
+    const epoch=conversationEpoch;
+    const humanName=getHumanName(),openingTopics=$("openingTopics").value.trim();
+    const hints=[isOpening?`請從以下方向自然開場：${openingTopics||"生活近況"}`:`請承接${humanName}或大家的發言，自然接話 1～2 句。`,
+      "請順著話題自然共鳴或分享小經驗（1～2 句）。",`請補充不同角度，讓${humanName}有接話空間（1～3 句）。`];
+    const round=humanTurnCount;
+    const done=new Set(transcript.filter(t=>t.round===round&&/^ai[123]$/.test(t.speakerKey)).map(t=>t.speakerKey));
+    const missing=forceNewCycle?[1,2,3]:[1,2,3].filter(i=>!done.has(`ai${i}`));
+    if(!missing.length && unfinishedTurn?.round===round)unfinishedTurn=null;
+    for(const i of missing){
+      ensureEpoch(epoch);
+      const cfg=getActorConfig(i);setStatus(`${cfg.name} 正在發言...`);
+      const msgs=await buildMultimodalMessages(`ai${i}`,cfg.name,hints[i-1]);
+      const reply=await callActorLLM(cfg,msgs,0.85);
+      ensureEpoch(epoch);
+      const entry={round,speakerKey:`ai${i}`,speakerName:cfg.name,content:reply,timestamp:nowTimestamp()};
+      transcript.push(entry);appendMessage("chatStream",`ai${i}`,`${cfg.name} · ${cfg.providerLabel} (${cfg.model})`,reply,null,entry.timestamp);
+      unfinishedTurn={round};saveConversation();
     }
-    $("btnStartScene").addEventListener("click", async () => {
+    unfinishedTurn=null;
+    if(humanTurnCount>0)scheduleMemoryReview(transcript.slice(-12));
+  }
+  async function resumeUnfinishedTurn(){
+    const latest=transcript.filter(t=>t.speakerKey==="human").at(-1);
+    if(latest){for(const id of latest.attachmentIds||[]){const a=await getAttachment(id);if(a?.kind==="image"&&!a.description){setStatus("重試圖片分析中...");await describeImage(a);}}}
+    await runThreeAIsTurn(transcript.length===0, !unfinishedTurn && transcript.some(t=>t.speakerKey==="ai3"));
+  }
+  $("btnRetry").addEventListener("click",async()=>{
+    if(isBusy)return;setBusy(true);
+    try{await resumeUnfinishedTurn();setStatus("未完成的回覆已補齊");}
+    catch(e){setStatus("重試未完成："+e.message);alert(e.message);}
+    finally{setBusy(false);}
+  });
+  $("btnStartScene").addEventListener("click", async () => {
     setBusy(true);
     try {
       await runThreeAIsTurn(transcript.length === 0);
@@ -1531,8 +1549,8 @@
   $("btnContinueAI").addEventListener("click", async () => {
     setBusy(true);
     try {
-      await runThreeAIsTurn(false);
-      setStatus("三位 AI 已接續對話，輪到你回覆");
+              await resumeUnfinishedTurn();
+        setStatus("AI 已接續對話，輪到你回覆");
     } catch (err) {
       alert(err.message);
       setStatus("發生錯誤：" + err.message);
@@ -1545,6 +1563,7 @@
   async function handleHumanReply() {
     const text = $("humanReplyInput").value.trim();
     if ((!text && !pendingAttachment) || isBusy) return;
+    if(unfinishedTurn && transcript.some(t=>t.round===unfinishedTurn.round&&t.speakerKey==="human")){alert("上一輪尚未完成，請先按『重試未完成回覆』");return;}
 
     setBusy(true);
     try {
@@ -1578,11 +1597,13 @@
           try {await describeImage(a);} catch(err){
             setStatus("圖片分析失敗："+err.message);
             alert("圖片已保存，但視覺模型分析失敗。請確認視覺模型支援圖片，或稍後重試。\n"+err.message);
-            return;
+                          unfinishedTurn={round:humanTurnCount};
+              return;
+            }
           }
         }
-      }
-      await runThreeAIsTurn(false);
+        unfinishedTurn={round:humanTurnCount};
+        await runThreeAIsTurn(false);
 
       const evalEvery = parseInt($("evalEvery").value, 10) || 3;
       if (humanTurnCount % evalEvery === 0) {
@@ -1614,7 +1635,7 @@
     }
     const batchText=batchLines.join("\n");
     const prevNotesText = observerNotes.length
-      ? observerNotes.map((n) => `--- 第 ${n.afterRound} 輪後評價 ---
+      ? observerNotes.slice(-3).map((n) => `--- 第 ${n.afterRound} 輪後評價 ---
 ${n.note}`).join("\n\n")
       : "尚無先前評價";
 
@@ -1634,12 +1655,14 @@ ${batchText}
 ` +
       `請針對以上聊天內容與「${getHumanName()}」（原提示詞的「本人」）的回覆表現進行評價與建議，請用設定稱呼而非「本人」稱呼參與者。`;
 
+    const observerEpoch=conversationEpoch;
     const note = await callActorLLM(
       cfg4,
       [{ role: "user", content: obsPrompt }],
       0.35
     );
 
+    ensureEpoch(observerEpoch);
     lastEvalIdx = nextEvalIdx;
     observerNotes.push({ afterRound: humanTurnCount, note });
     $("noteCounter").textContent = `評價次數：${observerNotes.length}`;
@@ -1649,7 +1672,7 @@ ${batchText}
 
   $("btnSendHuman").addEventListener("click", handleHumanReply);
   $("humanReplyInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
+    if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
       e.preventDefault();
       handleHumanReply();
     }
@@ -1688,8 +1711,7 @@ ${batchText}
     const a = document.createElement("a");
     a.href = url;
     a.download = `group_chat_eval_${new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-")}.md`;
-    a.click();
-    URL.revokeObjectURL(url);
+    document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),2000);
   });
 
   // 匯入 .md 紀錄並還原畫面與上下文狀態
@@ -1852,8 +1874,9 @@ ${batchText}
       localStorage.setItem("groupchat_v2_sceneContext", parsedScene);
     }
 
-    // 重置並重建畫面與狀態
-    transcript = parsedTranscript;
+          // 重置並重建畫面與狀態
+      invalidateConversation();
+      transcript = parsedTranscript;
     observerNotes = parsedNotes;
     humanTurnCount = roundCounter;
     lastEvalIdx = transcript.length;
@@ -1895,6 +1918,40 @@ ${batchText}
     reader.readAsText(file, "utf-8");
   });
 
+  $("btnExportChatJson").addEventListener("click",async()=>{
+    try{
+      const ids=[...new Set(transcript.flatMap(t=>t.attachmentIds||[]))];
+      const attachments=[];
+      for(const id of ids){const a=await getAttachment(id);if(!a)continue;attachments.push({id:a.id,kind:a.kind,name:a.name,description:a.description||"",text:a.text||"",createdAt:a.createdAt||0,data:a.blob?await dataUrlFromBlob(a.blob):null});}
+      const data={format:"groupchat-conversation",version:1,transcript,observerNotes,humanTurnCount,lastEvalIdx,attachments};
+      downloadFile(`group_chat_backup_${new Date().toISOString().slice(0,10)}.json`,new Blob([JSON.stringify(data)],{type:"application/json"}));
+      setStatus("已匯出完整對話 JSON（含附件，不含 API Key）");
+    }catch(e){alert("匯出失敗："+e.message);}
+  });
+  $("btnImportChatJson").addEventListener("click",()=>{$("fileImportChatJson").value="";$("fileImportChatJson").click();});
+  $("fileImportChatJson").addEventListener("change",async e=>{
+    const file=e.target.files?.[0];if(!file)return;
+    try{
+      const data=JSON.parse(await file.text());
+      if(data?.format!=="groupchat-conversation"||data.version!==1||!validateChatSnapshot({...data,version:1}))throw new Error("對話 JSON 格式不正確");
+      if(!Array.isArray(data.attachments))throw new Error("附件清單格式不正確");
+      if(!confirm("匯入會取代目前聊天與 AI-4 評價，保留人物設定及朋友記憶。確定？"))return;
+      const prepared=[];
+      for(const a of data.attachments){
+        if(typeof a.id!=="string"||!["image","text"].includes(a.kind))throw new Error("附件資料格式錯誤");
+        let blob=null;
+        if(a.kind==="image"){
+          if(!/^data:image\/(jpeg|png|webp);base64,/.test(a.data||""))throw new Error("圖片附件資料不完整");
+          const response=await fetch(a.data);blob=await response.blob();
+        }
+        prepared.push({id:a.id,kind:a.kind,name:String(a.name||""),description:String(a.description||""),text:String(a.text||""),createdAt:a.createdAt||0,blob});
+      }
+      invalidateConversation();
+      for(const a of prepared)await putAttachment(a);
+      transcript=data.transcript;observerNotes=data.observerNotes;humanTurnCount=data.humanTurnCount;lastEvalIdx=data.lastEvalIdx;
+      renderSavedConversation();saveConversation();setStatus(`已還原 ${transcript.length} 則訊息及 ${prepared.length} 個附件`);
+    }catch(err){alert("匯入對話失敗："+err.message);setStatus("匯入失敗："+err.message);}
+  });
   // 設定檔只包含白名單欄位，API Key 與對話紀錄一律不匯出。
   const SETTINGS_IDS = CONFIG_IDS.filter(id => !/^(keyGrok|keyDeepseek|keyGemini|customKeyAi[1-4])$/.test(id));
   $("btnExportSettings").addEventListener("click", () => {
@@ -1953,7 +2010,8 @@ ${batchText}
         $(id).value = value;
         localStorage.setItem("groupchat_v2_" + id, value);
       });
-              [1, 2, 3, 4].forEach(toggleCustomKeyVisibility);
+              clampSettings();
+      [1, 2, 3, 4].forEach(toggleCustomKeyVisibility);
         applyChatFontSize();
         Object.entries(incomingAvatars).forEach(([key, value]) => setAvatar(key, value));
       setStatus(`已匯入 ${updates.length} 項設定，API Key 與聊天紀錄未變更`);
@@ -1964,8 +2022,9 @@ ${batchText}
   });
   $("btnReset").addEventListener("click", () => {
     if (!confirm("確定要清空目前的群聊紀錄與 AI-4 評價嗎？（上方設定與提示詞會保留）")) return;
-          transcript = [];
-      observerNotes = [];
+                invalidateConversation();
+      transcript = [];
+        observerNotes = [];
       pendingAttachment=null;showPending();
     humanTurnCount = 0;
     lastEvalIdx = 0;
@@ -1998,8 +2057,9 @@ ${batchText}
     $("btnToggleObserver").textContent = "展開 AI-4 面板";
     $("btnToggleObserver").setAttribute("aria-expanded", "false");
   }
-      loadConfig();
-    initAvatars();
+        loadConfig();
+  initAvatars();
+  if(location.protocol==="file:")setStatus("提醒：file:// 模式可能無法使用 API 或儲存；建議透過 HTTPS 或 localhost 開啟");
     loadMemories();
   restoreSavedConversation().catch(err => {
     console.error("對話還原失敗", err);
