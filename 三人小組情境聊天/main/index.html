@@ -228,7 +228,13 @@
     main.observer-collapsed #observerPane { display: none !important; }
     header.config-collapsed .controls { align-items: center; }
   }
-    .share-preview { display:none; background:var(--panel); border-top:1px solid var(--border); padding:8px 14px; max-height:140px; overflow:auto; font-size:13px; }
+          .recall-panel{border-bottom:1px solid var(--border);padding:7px 12px;background:#171d29;font-size:12px;max-height:28dvh;overflow:auto}
+      .recall-panel summary{cursor:pointer;color:#a7c2ff;font-weight:600}
+      .recall-list{padding:5px 0;display:grid;gap:6px}
+      .recall-hit{padding:7px 9px;background:#222b3a;border:1px solid var(--border);border-radius:7px;white-space:pre-wrap;overflow-wrap:anywhere}
+      .recall-hit small{display:block;color:var(--muted);margin:3px 0}
+      .recall-panel>small{color:var(--muted)}
+      .share-preview { display:none; background:var(--panel); border-top:1px solid var(--border); padding:8px 14px; max-height:140px; overflow:auto; font-size:13px; }
     .share-preview.active {display:flex; align-items:center; gap:10px;}
     .share-preview img {max-height:95px; max-width:110px; object-fit:contain; border-radius:7px;}
     .attachment-card {margin-top:8px; border:1px solid var(--border); border-radius:8px; padding:7px; background:#242938;}
@@ -244,7 +250,8 @@
     .memory-tabs {display:flex;flex-wrap:wrap;gap:6px;margin:10px 0;}
     .memory-tabs button.active {background:var(--accent);color:#fff;}
     .memory-actions {display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:10px 0;}
-    .memory-card {border:1px solid var(--border);border-radius:9px;padding:10px;margin:9px 0;background:#202531;overflow-wrap:anywhere;}
+    .memory-history-line{padding:9px;border-left:3px solid #6c8cff;margin:8px 0;background:#202531;white-space:pre-wrap;overflow-wrap:anywhere}.memory-history-line small{display:block;color:var(--muted)}
+      .memory-card {border:1px solid var(--border);border-radius:9px;padding:10px;margin:9px 0;background:#202531;overflow-wrap:anywhere;}
     .memory-card .meta {font-size:11px;color:var(--muted);margin-top:6px;}
     .memory-card .actions {display:flex;flex-wrap:wrap;gap:6px;margin-top:8px;}
     #memoryEditor[hidden] {display:none !important;}
@@ -275,9 +282,11 @@
   <div class="controls">
     <span id="statusText">就緒</span>
     <button id="btnRooms" type="button">☰ 聊天室</button>
+    <button id="btnFullExport" type="button">📦 完整備份 JSON</button><button id="btnFullImport" type="button">♻ 完整還原 JSON</button><input id="fileFullImport" type="file" accept=".json,application/json" hidden>
+      <button id="btnUsage" type="button">📊 API 用量</button>
     <button id="btnToggleConfig" type="button" aria-controls="configPanel" aria-expanded="true">完全收合設定</button>
     <button id="btnStartScene" class="primary">開場：讓 3 位 AI 先聊起來</button>
-    <button id="btnContinueAI">讓 AI 繼續接話一輪</button><button id="btnRetry" type="button">重試未完成回覆</button>
+    <button id="btnContinueAI">讓 AI 繼續接話一輪</button><button id="btnRetry" type="button">重試未完成回覆</button><button id="btnStop" type="button" class="danger">停止生成</button>
           <button id="btnMemory" type="button">🧠 朋友記憶庫</button>
       <button id="btnEvalNow">立即觸發 AI-4 評價</button>
     <button id="btnImport">匯入 .md 紀錄</button>
@@ -297,8 +306,9 @@
   <!-- 全域情境與供應商金鑰池 -->
   <div class="card">
     <div style="font-size:13px; font-weight:600; color:var(--text);">① 供應商 API Key 與共同場景</div>
-    <div class="field">
-      <label>Grok (xAI) API Key</label>
+          <div class="field"><label>API Key 保存方式</label><select id="keyStorageMode"><option value="session">本次工作階段（預設）</option><option value="none">不保存</option><option value="persistent">記住金鑰（較高風險）</option></select><small>舊版明文金鑰會移至本次工作階段並從 localStorage 移除。</small></div>
+      <div class="field">
+        <label>Grok (xAI) API Key</label>
       <input id="keyGrok" type="password" placeholder="xai-..." />
     </div>
     <div class="field">
@@ -332,8 +342,18 @@
         <small style="color:var(--muted)">只引導新對話的開場；後續優先順著大家實際聊的內容接話。</small>
       </div>
           <div class="field">
+        <label for="chatMode">群聊接話模式</label>
+        <select id="chatMode"><option value="fixed">固定三人（每輪三位都回答）</option><option value="natural" selected>自然接話（每輪 1～3 位）</option></select>
+        <small style="color:var(--muted)">自然模式依近期發言分配人選，避免每次三人重複認同；選定名單會隨未完成回合保存，重試不重新抽選。開場仍由三人發言。</small>
+      </div>
+        <div class="field"><label for="recallMode">🧠 跨聊天室關聯回憶</label>
+          <select id="recallMode"><option value="off">關閉</option><option value="natural" selected>自然（預設）</option><option value="active">積極</option></select>
+          <small>只檢索其他聊天室的歷史對話，不修改朋友記憶庫；搜尋本身不呼叫 API，但會增加少量聊天輸入 Token。</small></div>
+        <div class="row-inline"><div class="field"><label for="recallMax">每輪最多回憶</label><select id="recallMax"><option value="1">1 筆</option><option value="2">2 筆</option><option value="3" selected>3 筆</option></select></div>
+        <div class="field"><label for="recallCooldown">同筆回憶冷卻</label><select id="recallCooldown"><option value="3">3 輪</option><option value="5" selected>5 輪</option><option value="10">10 輪</option></select></div></div>
+      <div class="field">
         <label for="memoryFrequency">AI 朋友記憶檢查頻率</label>
-        <select id="memoryFrequency"><option value="1">每輪（預設）</option><option value="3">每 3 輪</option><option value="5">每 5 輪</option><option value="0">僅手動更新</option></select>
+        <select id="memoryFrequency"><option value="1">每輪</option><option value="3">每 3 輪</option><option value="5" selected>每 5 輪（預設）</option><option value="0">僅手動更新</option></select>
         <small style="color:var(--muted)">每次檢查最多呼叫三位 AI 各一次，僅有值得記住的資訊才寫入。背景更新不阻塞聊天。</small>
       </div>
       <div class="field">
@@ -547,7 +567,11 @@
       <span>群聊舞台（3 位 AI 朋友 × 本人親自回覆）</span>
       <span id="turnCounter">本人發言輪數：0</span>
     </div>
-    <div id="chatStream" class="stream"></div>
+          <details id="recallPanel" class="recall-panel"><summary>🔗 本輪關聯回憶 <span id="recallCount">（尚無）</span></summary>
+        <div id="recallList" class="recall-list">送出訊息後，會顯示提供給 AI 的跨聊天室歷史線索。</div>
+        <small>顯示的是提供給 AI 的參考資料，不代表 AI 一定引用；原始對話僅作歷史背景。</small>
+      </details>
+      <div id="chatStream" class="stream"></div>
   </div>
 
   <div class="pane" id="observerPane">
@@ -581,6 +605,7 @@
       <div class="memory-actions">
         <button id="memoryNew" type="button">＋新增記憶</button>
         <button id="memoryRefresh" type="button">根據近期對話檢查</button>
+          <button id="memoryAudit" type="button">🔎 記憶去重／衝突檢查</button>
         <button id="memoryExport" type="button">匯出記憶 JSON</button>
         <button id="memoryImport" type="button">匯入記憶 JSON</button>
         <input id="memoryImportFile" type="file" accept=".json,application/json" hidden />
@@ -595,15 +620,52 @@
         <label style="display:flex;flex-direction:row;align-items:center;gap:6px"><input id="memoryPinned" type="checkbox" style="width:auto" /> 固定記憶，不允許 AI 自動修改</label>
         <div><button type="submit" class="primary">保存</button><button type="button" id="memoryCancel">取消</button></div>
       </form>
+        <div id="memoryHistoryPanel" hidden style="border:1px solid var(--border);border-radius:9px;padding:10px;margin:10px 0;max-height:35dvh;overflow:auto"></div><div id="memoryAuditPanel" hidden style="border:1px solid var(--border);border-radius:9px;padding:10px;margin:10px 0;max-height:35dvh;overflow:auto"></div>
       <div id="memoryList"></div>
     </dialog>
+    <dialog id="usageDialog" class="rooms-dialog"><div class="rooms-head"><strong>📊 API 用量</strong><button type="button" id="usageClose">關閉</button></div><div id="usageContent" style="white-space:pre-wrap;line-height:1.7"></div><p style="font-size:12px;opacity:.7">Token 數量僅統計 API 回傳的 usage；沒有 usage 的請求只計次數。未換算實際費用。</p></dialog>
     <dialog id="roomsDialog" class="rooms-dialog"><div class="rooms-head"><strong>💬 聊天室</strong><button id="roomsClose" type="button">關閉</button></div>
-      <div class="rooms-actions"><button id="roomsAdd" type="button" class="primary">＋ 新增聊天室</button></div>
-      <div id="roomsList"></div><p class="hint">不同聊天室的對話、圖片引用與 AI-4 評價分開保存；三位朋友的長期記憶共用。</p>
+      <div class="rooms-actions"><label style="font-size:12px"><input id="roomsShowArchived" type="checkbox"> 顯示已封存</label><button id="roomsAdd" type="button" class="primary">＋ 新增聊天室</button><button id="roomsSearch" type="button">🔎 搜尋聊天紀錄</button></div>
+              <div id="roomsList"></div><div id="branchMemorySettings" class="branch-settings" hidden><label><input id="branchMemoryWrite" type="checkbox">允許此分支自動寫入共用朋友記憶（預設關閉）</label><small>手動檢查記憶仍可使用；分支會讀取既有共用記憶。</small></div><div class="room-summary-card"><strong>📝 目前聊天室事件摘要</strong><p id="roomSummaryText">尚無摘要</p><button id="roomSummaryRefresh" type="button">更新事件摘要</button><small>摘要只參考明確發言，不應推斷購買、收貨等未確認事件；更新會額外呼叫 AI-4。</small></div><p class="hint">不同聊天室的對話、圖片引用與 AI-4 評價分開保存；三位朋友的長期記憶共用。</p>
+    </dialog>
+      <dialog id="branchDialog" class="rooms-dialog"><div class="rooms-head"><strong>🌿 建立聊天室分支</strong><button id="branchCancel" type="button">取消</button></div><p id="branchOrigin"></p><label>新分支名稱<input id="branchName" maxlength="80" style="display:block;width:100%;padding:9px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;margin:8px 0"></label><p class="hint">保留選定訊息及之前的對話，從下一則繼續。原聊天室不變；分支摘要重新整理，預設不自動寫入朋友記憶。</p><button id="branchCreate" type="button" class="primary">建立並切換</button></dialog>
+      <dialog id="searchDialog" class="rooms-dialog search-dialog" aria-label="跨聊天室搜尋">
+      <div class="rooms-head"><strong>🔎 跨聊天室搜尋</strong><button id="searchClose" type="button">關閉</button></div>
+      <div class="search-controls">
+        <label>關鍵字<input id="searchQuery" type="search" placeholder="例如：A 字裙、合拍、咖啡廳" autocomplete="off"></label>
+        <label>聊天室<select id="searchRoom"><option value="all">全部聊天室</option></select></label>
+        <label>發言者<select id="searchSpeaker"><option value="all">全部發言者</option><option value="human">本人</option><option value="ai1">AI-1</option><option value="ai2">AI-2</option><option value="ai3">AI-3</option><option value="observer">AI-4</option></select></label>
+        <label>日期<select id="searchDate"><option value="all">全部時間</option><option value="7">最近 7 天</option><option value="30">最近 30 天</option><option value="custom">自訂範圍</option></select></label>
+        <label>起始日期<input id="searchFrom" type="date" disabled></label><label>結束日期<input id="searchTo" type="date" disabled></label>
+      </div>
+      <fieldset class="search-types"><legend>搜尋範圍（預設全選）</legend>
+        <label><input type="checkbox" data-search-type="chat" checked> 聊天訊息</label>
+        <label><input type="checkbox" data-search-type="observer" checked> AI-4 評價</label>
+        <label><input type="checkbox" data-search-type="summary" checked> 聊天室摘要／名稱</label>
+        <label><input type="checkbox" data-search-type="attachment" checked> 圖片描述／文字附件</label>
+      </fieldset>
+      <div id="searchStatus" role="status" aria-live="polite">輸入關鍵字開始搜尋</div>
+      <div id="searchResults"></div>
+      <div class="search-pages"><button id="searchPrev" type="button">上一頁</button><span id="searchPageLabel"></span><button id="searchNext" type="button">下一頁</button></div>
+      <small>純本機搜尋，不呼叫 API；舊紀錄若無時間戳記，日期篩選時不納入。</small>
     </dialog>
     <style>
+      .room-row{flex-wrap:wrap}.room-row .room-info{flex-basis:100%}.room-row button{font-size:12px;padding:5px 8px}.room-row .danger{margin-left:auto}.room-archived{opacity:.65}.room-pinned{border-color:#b59a57}.branch-action{margin-top:7px;padding:3px 8px;font-size:11px;color:#a7d8ad;background:#24352c} .branch-row{border-left:3px solid #4fbd86} .branch-settings{font-size:12px;color:var(--muted);padding:8px;border:1px solid var(--border);border-radius:8px;margin:8px 0} .branch-settings label{display:flex;gap:7px;align-items:center} .branch-settings input{accent-color:#4fbd86}
+      .search-dialog{width:min(96vw,860px);max-height:90dvh;overflow:auto}
+    .search-controls{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:9px;margin:12px 0}
+    .search-controls label{display:grid;gap:4px;font-size:12px;color:var(--muted)}
+    .search-controls input,.search-controls select{width:100%;padding:9px;background:var(--bg);color:var(--text);border:1px solid var(--border);border-radius:6px;min-width:0}
+    .search-types{border:1px solid var(--border);border-radius:8px;display:flex;flex-wrap:wrap;gap:10px;margin:10px 0}
+    .search-types label{font-size:12px;white-space:nowrap}
+    .search-hit{padding:12px;margin:9px 0;border:1px solid var(--border);border-radius:9px;background:#202531;overflow-wrap:anywhere}
+    .search-hit small{display:block;color:var(--muted);margin-bottom:6px}
+    .search-hit p{white-space:pre-wrap;line-height:1.55;margin:6px 0}
+    .search-hit mark{background:#f4c95d;color:#1c202a;border-radius:2px}
+    .search-pages{display:flex;align-items:center;justify-content:center;gap:10px;margin:10px 0}
+    .search-highlight{outline:3px solid #f4c95d!important;outline-offset:3px;background:#333348!important}
     .rooms-dialog{background:var(--panel,#1d2230);color:var(--text,#eee);border:1px solid var(--border,#555);border-radius:14px;width:min(92vw,520px);max-height:85vh;padding:18px}
     .rooms-dialog::backdrop{background:#0009}.rooms-head,.rooms-actions,.room-row{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:12px}
+    .room-summary-card{padding:12px;border:1px solid var(--border);border-radius:10px;margin:12px 0;line-height:1.6}.room-summary-card p{white-space:pre-wrap;max-height:180px;overflow:auto}.room-summary-card small{display:block;opacity:.65;margin-top:6px}
     .room-row{padding:10px;border:1px solid var(--border,#555);border-radius:10px}.room-info{min-width:0;flex:1}.room-info small{display:block;opacity:.7;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.room-row button{padding:7px}.room-active{border-color:#739aff}.rooms-dialog .hint{font-size:12px;opacity:.7}
     </style>
     <script>
@@ -645,7 +707,37 @@
   let conversationEpoch = 0;
   const activeRequests = new Set();
   let unfinishedTurn = null;
+  const newCycleId=()=>"cycle_"+Date.now()+"_"+Math.random().toString(36).slice(2);
+  function ensureCurrentRoom(epoch,room){ensureEpoch(epoch);if(room!==activeRoomId||roomChanging)throw new DOMException("聊天室已切換","AbortError");}
+  // V14.3: Recognize explicit addressees from configurable display names.
+  function addressedFriends(text) {
+    const names=["ai1","ai2","ai3"].map((key,i)=>{
+      const full=$("nameAi"+(i+1)).value.trim();
+      const nickname=full.match(/[（(]([^（）()]{1,16})[）)]/)?.[1]?.trim();
+      return {key,aliases:[full,nickname].filter(Boolean)};
+    });
+    const hits=names.filter(({aliases})=>aliases.some(name=>text.includes(name))).map(x=>x.key);
+    return [...new Set(hits)];
+  }
+  function chooseCycleSpeakers(type) {
+    const all=["ai1","ai2","ai3"];
+    if(type==="opening" || $("chatMode").value!=="natural")return all;
+    const recent=transcript.filter(t=>all.includes(t.speakerKey)).slice(-12);
+    const counts=Object.fromEntries(all.map(k=>[k,recent.filter(t=>t.speakerKey===k).length]));
+    const lastHuman=[...transcript].reverse().find(t=>t.speakerKey==="human");
+    const text=(lastHuman?.content||"").trim();
+    const directed=addressedFriends(text);
+    const asksAll=/你們(?:三個|三位|大家)?|大家|三個|三位|各自/.test(text);
+    const brief=text.length>0 && text.length<=28 && !/[?？]/.test(text);
+    const count=asksAll?3:directed.length?Math.max(directed.length,brief?1:2):brief?1:/[?？]/.test(text)?3:2;
+    const offset=humanTurnCount%3;
+    const ranked=all.slice().sort((a,b)=>counts[a]-counts[b] || ((all.indexOf(a)-offset+3)%3)-((all.indexOf(b)-offset+3)%3));
+    // Directed friends always speak first; other friends may naturally join.
+    return [...directed,...ranked.filter(k=>!directed.includes(k))].slice(0,count);
+  }
+  function makeCycle(type="reply") {return {cycleId:newCycleId(),round:humanTurnCount,type,speakers:chooseCycleSpeakers(type),completed:[],stage:"chat"};}
   function invalidateConversation() {
+    recallHits=[];recallCooldowns={};recallIndex=null;renderRecallPanel();
     conversationEpoch++;
     memoryEpoch++;
     lastAutoMemoryTurn = -1;
@@ -729,6 +821,8 @@
   // V13: 房間資料與舊版單一對話備份分開保存；寫入依序排隊，避免跨房覆寫。
   const ROOMS_DB = "groupchat_v13_rooms", ROOMS_STORE = "rooms", ACTIVE_ROOM_KEY = "groupchat_v13_active_room";
   let activeRoomId = null, roomIndex = [], roomChanging = false;
+    let branchMemoryWrite=false, branchSelection=null;
+  let recallHits=[],recallCooldowns={},recallIndex=null;
   function roomsOp(mode, action) {
     return new Promise((resolve,reject)=>{
       const req=indexedDB.open(ROOMS_DB,1);
@@ -743,8 +837,30 @@
   }
   function roomSnapshot(id=activeRoomId){
     return {...chatSnapshot(),id,name:roomIndex.find(r=>r.id===id)?.name||"聊天室",scene:$("sceneContext").value,opening:$("openingTopics").value,
-      lastAutoMemoryTurn,unfinishedTurn,updatedAt:Date.now()};
+      lastAutoMemoryTurn,unfinishedTurn,memoryCursors:{...memoryCursors},roomSummary:{...roomSummary},recallHits:structuredClone(recallHits),recallCooldowns:{...recallCooldowns},
+        parentRoomId:roomIndex.find(r=>r.id===id)?.parentRoomId||null,branchMessageId:roomIndex.find(r=>r.id===id)?.branchMessageId||null,branchMessageIndex:roomIndex.find(r=>r.id===id)?.branchMessageIndex??null,branchCreatedAt:roomIndex.find(r=>r.id===id)?.branchCreatedAt||null,branchMemoryWrite,
+        pinned:!!roomIndex.find(r=>r.id===id)?.pinned,archived:!!roomIndex.find(r=>r.id===id)?.archived,updatedAt:Date.now()};
   }
+  function renderRoomSummary(){
+    const el=$("roomSummaryText");if(el)el.textContent=roomSummary.text||"尚無事件摘要；可按「更新事件摘要」。";
+  }
+  async function updateRoomSummary(force=false){
+    const epoch=conversationEpoch,room=activeRoomId;
+    if(!room||!transcript.length){setStatus("目前沒有可整理的對話");return;}
+    const from=roomSummary.lastIndex||0;
+    if(!force&&transcript.length-from<30)return;
+    const end=transcript.length;
+    const sample=transcript.slice(Math.max(from,end-50),end).map((t,i)=>({index:Math.max(from,end-50)+i,role:t.speakerKey,round:t.round,text:t.content.slice(0,500)}));
+    const cfg=getActorConfig(4);
+    const prompt=`請用繁體中文更新這個聊天室的事件摘要，供後續聊天使用。只記錄使用者明確說過的事實、計畫及待確認事件；不可自行推測已下單、已收到或已完成。歷史摘要可能有錯，以新證據為準。輸出不超過 900 字，包含「目前話題」「已確認事件」「計畫或待確認」三節。\n舊摘要：${roomSummary.text.slice(0,1800)}\n新訊息：${JSON.stringify(sample).slice(0,13000)}`;
+    const result=await callActorLLM(cfg,[{role:"user",content:prompt}],0.2,{purpose:"summary",systemPrompt:"你是中立的聊天室事件摘要工具。只根據明確對話證據整理繁體中文摘要，不要扮演角色。"});
+    ensureCurrentRoom(epoch,room);
+    roomSummary={text:result.slice(0,1500),lastIndex:end,updatedAt:nowTimestamp()};
+    renderRoomSummary();await saveConversation();setStatus("聊天室事件摘要已更新");
+  }
+  $("roomSummaryRefresh").addEventListener("click",async()=>{
+    if(isBusy)return;setBusy(true);try{await updateRoomSummary(true);}catch(e){if(e.name!=="AbortError")setStatus("摘要失敗："+e.message);}finally{setBusy(false);}
+  });
   function saveConversation() {
     if(!chatSaveReady||!activeRoomId||roomChanging)return chatSavePending;
     const snapshot=roomSnapshot(), id=activeRoomId;
@@ -762,7 +878,20 @@
     transcript=room.transcript||[];observerNotes=room.observerNotes||[];
     humanTurnCount=room.humanTurnCount||0;lastEvalIdx=room.lastEvalIdx||0;
     lastAutoMemoryTurn=room.lastAutoMemoryTurn??-1;
-    unfinishedTurn=room.unfinishedTurn||null;
+    memoryCursors={ai1:0,ai2:0,ai3:0,...room.memoryCursors};
+          roomSummary=room.roomSummary||{text:"",lastIndex:0,updatedAt:null};
+      recallHits=Array.isArray(room.recallHits)?room.recallHits.slice(0,3):[];
+      recallCooldowns=room.recallCooldowns&&typeof room.recallCooldowns==="object"?{...room.recallCooldowns}:{};
+      recallIndex=null;renderRecallPanel();
+    renderRoomSummary();
+          branchMemoryWrite=!!room.branchMemoryWrite;
+      $("branchMemorySettings").hidden=!room.parentRoomId;$("branchMemoryWrite").checked=branchMemoryWrite;
+      unfinishedTurn=room.unfinishedTurn||null;
+    if(unfinishedTurn&&!unfinishedTurn.cycleId){
+      const cycle=makeCycle("reply");cycle.round=unfinishedTurn.round;
+      cycle.completed=transcript.filter(t=>t.round===cycle.round&&/^ai[123]$/.test(t.speakerKey)).map(t=>t.speakerKey);
+      unfinishedTurn=cycle;
+    }
     $("sceneContext").value=room.scene??$("sceneContext").defaultValue;
     $("openingTopics").value=room.opening??$("openingTopics").defaultValue;
     pendingAttachment=null;showPending();renderSavedConversation();
@@ -782,27 +911,135 @@
       await refreshRoomIndex();renderRoomList();
     }catch(e){setStatus("切換聊天室失敗："+e.message);}finally{roomChanging=false;}
   }
-  function renderRoomList(){
-    const list=$("roomsList");list.replaceChildren();
-    for(const room of roomIndex){
-      const row=document.createElement("div");row.className="room-row"+(room.id===activeRoomId?" room-active":"");
-      const info=document.createElement("div");info.className="room-info";
-      const title=document.createElement("strong");title.textContent=(room.id===activeRoomId?"● ":"")+room.name;
-      const small=document.createElement("small");small.textContent=`${room.humanTurnCount||0} 輪 · ${new Date(room.updatedAt||Date.now()).toLocaleString()} · ${(room.transcript?.at(-1)?.content||"尚無訊息").slice(0,36)}`;
-      info.append(title,small);row.append(info);
-      const open=document.createElement("button");open.textContent="開啟";open.disabled=room.id===activeRoomId;open.onclick=async()=>{await changeRoom(room.id);$("roomsDialog").close();};
-      const rename=document.createElement("button");rename.textContent="改名";rename.onclick=async()=>{
-        const name=prompt("聊天室名稱",room.name)?.trim();if(!name||name===room.name)return;
-        await roomsOp("readwrite",store=>store.put({...room,name:name.slice(0,80)}));await refreshRoomIndex();renderRoomList();};
-      row.append(open,rename);list.append(row);
-    }
+  function renameRoom(id,name){
+    return new Promise((resolve,reject)=>{
+      const req=indexedDB.open(ROOMS_DB,1);
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>{
+        const db=req.result,tx=db.transaction(ROOMS_STORE,"readwrite"),store=tx.objectStore(ROOMS_STORE);
+        const get=store.get(id);
+        get.onsuccess=()=>{if(!get.result){tx.abort();return;}store.put({...get.result,name});};
+        tx.oncomplete=()=>{db.close();resolve();};
+        tx.onerror=()=>{db.close();reject(tx.error);};
+        tx.onabort=()=>{db.close();reject(tx.error||Error("改名中止"));};
+      };
+    });
   }
-  async function addRoom(){
+      function renderRoomList(){
+      const list=$("roomsList");list.replaceChildren();
+      const showArchived=$("roomsShowArchived").checked;
+      const byId=new Map(roomIndex.map(r=>[r.id,r]));
+      const children=new Map();
+      for(const r of roomIndex){const parent=r.parentRoomId&&byId.has(r.parentRoomId)?r.parentRoomId:null;
+        if(!children.has(parent))children.set(parent,[]);children.get(parent).push(r);}
+      const sortRooms=rows=>rows.sort((a,b)=>Number(!!b.pinned)-Number(!!a.pinned)||(b.updatedAt||0)-(a.updatedAt||0));
+      const seen=new Set();
+      function draw(room,depth){
+        if(seen.has(room.id))return;seen.add(room.id);
+        const visible=!room.archived||showArchived;
+        if(visible){
+          const row=document.createElement("div");row.className="room-row"+(room.id===activeRoomId?" room-active":"")+(room.parentRoomId?" branch-row":"")+(room.archived?" room-archived":"")+(room.pinned?" room-pinned":"");
+          row.style.marginLeft=Math.min(depth,3)*12+"px";
+          const info=document.createElement("div");info.className="room-info";
+          const title=document.createElement("strong");title.textContent=(room.id===activeRoomId?"● ":"")+(room.pinned?"📌 ":"")+(room.archived?"📦 ":"")+(room.parentRoomId?"🌿 ":"")+room.name;
+          const small=document.createElement("small");small.textContent=`${room.humanTurnCount||0} 輪 · ${new Date(room.updatedAt||Date.now()).toLocaleString()} · ${(room.transcript?.at(-1)?.content||"尚無訊息").slice(0,36)}`;
+          info.append(title,small);row.append(info);
+          const button=(label,handler,cls="")=>{const b=document.createElement("button");b.type="button";b.textContent=label;b.className=cls;b.onclick=()=>Promise.resolve(handler()).catch(e=>{setStatus(e.message);alert(e.message);});row.append(b);return b;};
+          const open=button("開啟",async()=>{await changeRoom(room.id);if(activeRoomId===room.id)$("roomsDialog").close();});open.disabled=room.id===activeRoomId;
+          button("改名",async()=>{const name=prompt("聊天室名稱",room.name)?.trim();if(!name||name===room.name)return;await chatSavePending;await renameRoom(room.id,name.slice(0,80));await refreshRoomIndex();renderRoomList();});
+          button(room.pinned?"取消釘選":"📌 釘選",()=>updateRoomFlag(room.id,"pinned",!room.pinned));
+          button(room.archived?"取消封存":"📦 封存",()=>updateRoomFlag(room.id,"archived",!room.archived));
+          button("刪除",()=>deleteRoomSafely(room.id),"danger");
+          list.append(row);
+        }
+        for(const child of sortRooms(children.get(room.id)||[]))draw(child,visible?depth+1:depth);
+      }
+      for(const root of sortRooms(children.get(null)||[]))draw(root,0);
+      for(const room of roomIndex)if(!seen.has(room.id))draw(room,0);
+      if(!list.children.length){const p=document.createElement("p");p.textContent="沒有顯示中的聊天室，可勾選「顯示已封存」。";list.append(p);}
+    }
+    async function updateRoomFlag(id,field,value){
+      if(isBusy||roomChanging||!chatSaveReady)throw Error("請等待目前作業完成");
+      await saveConversation();await chatSavePending;
+      const room=await roomsOp("readonly",store=>store.get(id));if(!room)throw Error("聊天室不存在");
+      await roomsOp("readwrite",store=>store.put({...room,[field]:value}));
+      await refreshRoomIndex();renderRoomList();setStatus(`${room.name} 已${value?(field==="pinned"?"釘選":"封存"):(field==="pinned"?"取消釘選":"取消封存")}`);
+    }
+    async function deleteRoomSafely(id){
+      if(isBusy||roomChanging||!chatSaveReady)throw Error("請等待目前作業完成");
+      await saveConversation();await chatSavePending;
+      const all=await roomsOp("readonly",store=>store.getAll());
+      const room=all.find(r=>r.id===id);if(!room)throw Error("聊天室不存在");
+      if(all.length<=1)throw Error("至少保留一間聊天室，無法刪除最後一間");
+      const children=all.filter(r=>r.parentRoomId===id);
+      const message=`確定刪除「${room.name}」？\n包含 ${room.transcript?.length||0} 則聊天與 ${room.observerNotes?.length||0} 筆評價。\n${children.length?`其下 ${children.length} 個直接子分支仍會保留。\n`:""}共用附件與朋友記憶不會刪除。請先完整備份 JSON。`;
+      if(!confirm(message))return;
+      const typed=prompt(`再次確認：請輸入聊天室名稱「${room.name}」才能刪除。`,"");
+      if(typed!==room.name){setStatus("已取消刪除：名稱不符");return;}
+      // Keep attachment objects even when no other room references them: safer than destructive cleanup.
+      // Reparent direct children to the deleted room's parent, retaining their own full history.
+      const next=all.filter(r=>r.id!==id).map(r=>r.parentRoomId===id?{...r,parentRoomId:room.parentRoomId||null,orphanedFrom:{id:room.id,name:room.name}}:r);
+      if(id===activeRoomId){
+        const fallback=next.find(r=>r.id===room.parentRoomId)||next[0];
+        await changeRoom(fallback.id);
+        if(activeRoomId!==fallback.id)throw Error("切換安全聊天室失敗，未刪除");
+      }
+      // One transaction replaces the room list, preventing partial deletion/reparenting.
+      await replaceAllRooms(next);
+      await refreshRoomIndex();renderRoomList();
+      setStatus(`已刪除「${room.name}」；子分支、圖片與共用記憶保留`);
+    }
+    $("roomsShowArchived").addEventListener("change",renderRoomList);
+    function openBranchAt(box){
+      if(isBusy||roomChanging||!chatSaveReady){setStatus("請等待生成或聊天室切換完成再建立分支");return;}
+      const index=Array.prototype.indexOf.call($("chatStream").children,box);
+      if(index<0||index>=transcript.length)return;
+      branchSelection={roomId:activeRoomId,index};
+      const source=roomIndex.find(r=>r.id===activeRoomId);
+      const round=transcript[index].round;
+      $("branchOrigin").textContent=`原始聊天室：${source?.name||"聊天室"} · 第 ${round} 輪 · 第 ${index+1} 則訊息（含此則）`;
+      const number=roomIndex.filter(r=>r.parentRoomId===activeRoomId).length+1;
+      $("branchName").value=(source?.name||"聊天室")+"｜分支 "+number;
+      $("branchDialog").showModal();$("branchName").focus();
+    }
+    async function createBranch(){
+      if(!branchSelection||isBusy||roomChanging)return;
+      const {roomId,index}=branchSelection;
+      if(roomId!==activeRoomId||index>=transcript.length)throw Error("分支來源已改變，請重新選擇訊息");
+      const name=$("branchName").value.trim().slice(0,80);
+      if(!name)throw Error("請輸入分支名稱");
+      await saveConversation();await chatSavePending;
+      const parent=await roomsOp("readonly",store=>store.get(roomId));
+      if(!parent)throw Error("原始聊天室不存在");
+      const messages=parent.transcript.slice(0,index+1).map(t=>({...t,attachmentIds:t.attachmentIds?[...t.attachmentIds]:undefined}));
+      const last=messages.at(-1);
+      const turn=Math.max(0,...messages.filter(t=>t.speakerKey==="human").map(t=>Number(t.round)||0));
+      // Observer notes are safe to inherit only when their evaluation cursor is wholly before the branch point.
+      const notes=(parent.lastEvalIdx<=index+1)?parent.observerNotes.map(n=>({...n})):[];
+      const id="room_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);
+      const room={id,name,version:1,transcript:messages,observerNotes:notes,humanTurnCount:turn,
+        lastEvalIdx:notes.length?index+1:0,scene:parent.scene,opening:parent.opening,
+        lastAutoMemoryTurn:turn,memoryCursors:{ai1:messages.length,ai2:messages.length,ai3:messages.length},
+        roomSummary:{text:"",lastIndex:0,updatedAt:null},unfinishedTurn:null,
+        parentRoomId:roomId,branchMessageIndex:index,branchMessageId:last.messageId||`${roomId}:${index}`,
+        branchCreatedAt:nowTimestamp(),branchMemoryWrite:false,updatedAt:Date.now()};
+      await roomsOp("readwrite",store=>store.put(room));
+      $("branchDialog").close();branchSelection=null;
+      await refreshRoomIndex();await changeRoom(id);
+      if(activeRoomId!==id)throw Error("分支已建立，但切換失敗，請從聊天室清單開啟");
+      setStatus(`已建立分支「${name}」，保留前 ${messages.length} 則訊息`);
+    }
+    $("branchCancel").addEventListener("click",()=>$("branchDialog").close());
+    $("branchCreate").addEventListener("click",()=>createBranch().catch(e=>{setStatus("建立分支失敗："+e.message);alert(e.message);}));
+    $("branchMemoryWrite").addEventListener("change",()=>{
+      branchMemoryWrite=$("branchMemoryWrite").checked;saveConversation();
+    });
+    async function addRoom(){
     if(roomChanging)return;
     const name=prompt("新聊天室名稱","新話題")?.trim();if(!name)return;
     const id="room_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);
     const room={id,name:name.slice(0,80),version:1,transcript:[],observerNotes:[],humanTurnCount:0,lastEvalIdx:0,
-      scene:$("sceneContext").value,opening:$("openingTopics").value,lastAutoMemoryTurn:-1,unfinishedTurn:null,updatedAt:Date.now()};
+      scene:$("sceneContext").value,opening:$("openingTopics").value,lastAutoMemoryTurn:-1,unfinishedTurn:null,branchMemoryWrite:false,updatedAt:Date.now()};
     await roomsOp("readwrite",store=>store.put(room));await refreshRoomIndex();await changeRoom(id);$("roomsDialog").close();
   }
   function validateChatSnapshot(data) {
@@ -951,11 +1188,11 @@
     const result=await callActorLLM(cfg,[{role:"user",content:[
       {type:"text",text:"請客觀描述這張圖片的主要物件、外觀、顏色、可見文字與細節，供不能看圖的聊天朋友參考。只描述可觀察內容，不要推測人物身份或心理。"},
       {type:"image_url",image_url:{url}}
-    ]}],0.2);
+    ]}],0.2,{purpose:"image"});
     a.description=result;await putAttachment(a);return result;
   }
   const CONFIG_IDS = [
-    "keyGrok", "keyDeepseek", "keyGemini", "sceneContext", "humanName", "humanProfile", "openingTopics", "memoryFrequency", "visionActor", "visionAi1", "visionAi2", "visionAi3", "chatFontSize", "evalEvery", "recentWindow",
+    "keyGrok", "keyDeepseek", "keyGemini", "sceneContext", "humanName", "humanProfile", "openingTopics", "chatMode", "recallMode", "recallMax", "recallCooldown", "memoryFrequency", "visionActor", "visionAi1", "visionAi2", "visionAi3", "chatFontSize", "evalEvery", "recentWindow",
     "nameAi1", "providerAi1", "modelAi1", "urlAi1", "customKeyAi1", "promptAi1",
     "nameAi2", "providerAi2", "modelAi2", "urlAi2", "customKeyAi2", "promptAi2",
     "nameAi3", "providerAi3", "modelAi3", "urlAi3", "customKeyAi3", "promptAi3",
@@ -1066,13 +1303,34 @@
     $("chatFontSizeValue").textContent = `${size}px`;
     document.documentElement.style.setProperty("--chat-font-size", `${size}px`);
   }
+  const SECRET_IDS = new Set(["keyGrok","keyDeepseek","keyGemini",...Array.from({length:4},(_,i)=>`customKeyAi${i+1}`)]);
+  const KEY_MODE = "groupchat_v14_key_mode";
+  function secretMode(){return $("keyStorageMode").value;}
+  function saveSecret(id){
+    const key="groupchat_v2_"+id;
+    try{localStorage.removeItem(key);sessionStorage.removeItem(key);
+      if(secretMode()==="session")sessionStorage.setItem(key,$(id).value);
+      if(secretMode()==="persistent")localStorage.setItem(key,$(id).value);
+    }catch(e){setStatus("API Key 保存失敗："+e.message);}
+  }
   function loadConfig() {
     CONFIG_IDS.forEach((id) => {
-      const saved = localStorage.getItem("groupchat_v2_" + id);
-      if (saved !== null) $(id).value = saved;
+      const key="groupchat_v2_"+id;
+      if(SECRET_IDS.has(id)){
+        // 舊金鑰先遷移至工作階段，避免無提示地遺失。
+        const old=localStorage.getItem(key);
+        if(old && !sessionStorage.getItem(key))sessionStorage.setItem(key,old);
+        if(secretMode()!=="persistent")localStorage.removeItem(key);
+        const saved=secretMode()==="persistent"?localStorage.getItem(key):secretMode()==="session"?sessionStorage.getItem(key):null;
+        if(saved!==null)$(id).value=saved;
+      }else{
+        const saved=localStorage.getItem(key);
+        if(saved!==null)$(id).value=saved;
+      }
       const evt = $(id).tagName === "SELECT" ? "change" : "input";
       $(id).addEventListener(evt, () => {
-        safeStore("groupchat_v2_" + id, $(id).value);
+          if(SECRET_IDS.has(id))saveSecret(id);
+          else safeStore("groupchat_v2_" + id, $(id).value);
       });
     });
 
@@ -1096,10 +1354,19 @@
     });
   }
 
+  function safeEndpoint(provider, entered){
+    if(!Object.hasOwn(PROVIDER_PRESETS,provider))throw Error("未知 API 供應商");
+    if(provider!=="custom")return PROVIDER_PRESETS[provider].url;
+    const url=new URL(entered);
+    const local=["localhost","127.0.0.1","[::1]"].includes(url.hostname);
+    if((url.protocol!=="https:" && !(local&&url.protocol==="http:"))||url.username||url.password)
+      throw Error("自訂端點需使用 HTTPS（本機可使用 HTTP），且不可包含帳密");
+    return url.href;
+  }
   function getActorConfig(idx) {
     const provider = $(`providerAi${idx}`).value;
     const model = $(`modelAi${idx}`).value.trim();
-    const url = $(`urlAi${idx}`).value.trim();
+          const url = safeEndpoint(provider,$(`urlAi${idx}`).value.trim());
     let apiKey = "";
     if (provider === "custom") {
       apiKey = $(`customKeyAi${idx}`).value.trim();
@@ -1193,7 +1460,9 @@
       contentBox.append(metaEl, bodyEl);
       line.append(avatar, contentBox);
       box.appendChild(line);
-      if(attachmentIds?.length) renderAttachments(contentBox,attachmentIds);
+              if(attachmentIds?.length) renderAttachments(contentBox,attachmentIds);
+        const branchBtn=document.createElement("button");branchBtn.type="button";branchBtn.className="branch-action";branchBtn.textContent="🌿 分支";
+        branchBtn.addEventListener("click",()=>openBranchAt(box));contentBox.append(branchBtn);
       const dateText=formatTimestamp(timestamp);
       if(dateText){const time=document.createElement("div");time.className="msg-time";time.textContent=dateText;time.title="訊息時間";contentBox.append(time);}
     } else {
@@ -1218,12 +1487,12 @@
     const system=options.systemPrompt===undefined?cfg.sys:options.systemPrompt;
     try{
       let res;
-      try{res=await fetch(cfg.url,{method:"POST",signal:controller.signal,
+              try{res=await fetch(cfg.url,{method:"POST",redirect:"error",signal:controller.signal,
         headers:{"Content-Type":"application/json","Authorization":`Bearer ${cfg.apiKey}`},
         body:JSON.stringify({model:cfg.model,temperature,messages:[{role:"system",content:system},...messages]})});}
       catch(e){if(controller.signal.aborted)throw new Error("請求已取消或超過 60 秒，請重試未完成回覆");throw new Error("網路連線失敗，請確認網路、API Endpoint 與 CORS 設定："+e.message);}
       if(!res.ok){const detail=(await res.text()).slice(0,350);throw new Error(`${cfg.name} API 錯誤 ${res.status}：${detail}`);}
-      const data=await res.json();const msg=data?.choices?.[0]?.message;
+      const data=await res.json();recordUsage(cfg,data,options.purpose||"chat");const msg=data?.choices?.[0]?.message;
       const content=typeof msg?.content==="string"?msg.content.trim():Array.isArray(msg?.content)?msg.content.filter(x=>x.type==="text").map(x=>x.text||"").join("\n").trim():"";
       if(content)return content;
       throw new Error(`${cfg.name} 未返回可用文字（可能被過濾或模型只返回推理內容），請檢查模型與回應格式`);
@@ -1242,6 +1511,28 @@
   let memoryUpdateQueue = Promise.resolve();
   let memoryReviewBusy = false;
   let lastAutoMemoryTurn = -1;
+  let memoryCursors={ai1:0,ai2:0,ai3:0};
+  let roomSummary={text:"",lastIndex:0,updatedAt:null};
+  const usageKey="groupchat_v141_usage";
+  let apiUsage={};
+  try{apiUsage=JSON.parse(localStorage.getItem(usageKey)||"{}");}catch(e){apiUsage={};}
+  function recordUsage(cfg,data,purpose){
+    const day=new Date().toISOString().slice(0,10),key=[day,cfg.provider,cfg.model,purpose].join("|");
+    const row=apiUsage[key]||{requests:0,input:0,output:0,missing:0};
+    row.requests++;
+    const u=data?.usage;
+    if(u){row.input+=Number(u.prompt_tokens)||0;row.output+=Number(u.completion_tokens)||0;}
+    else row.missing++;
+    apiUsage[key]=row;
+    try{localStorage.setItem(usageKey,JSON.stringify(apiUsage));}catch(e){console.warn("API 統計保存失敗",e);}
+  }
+  function renderUsage(){
+    const rows=Object.entries(apiUsage).sort((a,b)=>b[0].localeCompare(a[0])).slice(0,120);
+    $("usageContent").textContent=rows.length?rows.map(([key,r])=>`${key}
+  ${r.requests} 次 | 輸入 ${r.input} | 輸出 ${r.output}${r.missing?` | ${r.missing} 次無 usage`:""}`).join("\n\n"):"尚無 API 呼叫統計";
+  }
+  $("btnUsage").addEventListener("click",()=>{renderUsage();$("usageDialog").showModal();});
+  $("usageClose").addEventListener("click",()=>$("usageDialog").close());
   const memoryStopwords = new Set(["這個","那個","自己","可以","就是","因為","所以","我們","你們","他們","朋友","覺得","比較","一個","一些","什麼","現在","今天","剛剛","之前","真的","有點","不是","如果","應該","可能","聊天"]);
   function memoryDBAction(mode,fn) {
     return new Promise((resolve,reject)=>{
@@ -1265,7 +1556,39 @@
       typeof m.pinned==="boolean" && Array.isArray(m.sourceTurns) && m.sourceTurns.length<=30 &&
       m.sourceTurns.every(n=>Number.isSafeInteger(n)&&n>=0) && typeof m.updatedAt==="string";
   }
-  function memorySetStatus(text){$("memoryStatus").textContent=text;}
+      // V14.9: append-only history snapshots; no automatic deletion of earlier opinions.
+    function memoryHistoryEvent(m,action,previous=null,details=""){
+      if(!Array.isArray(m.history))m.history=[];
+      m.history.push({at:new Date().toISOString(),action,previous:previous?{
+        content:previous.content,category:previous.category,confidence:previous.confidence,
+        sourceTurns:[...(previous.sourceTurns||[])],sourceRoomId:previous.sourceRoomId||null
+      }:null,content:m.content,sourceRoomId:activeRoomId||null,details:String(details).slice(0,400)});
+      if(m.history.length>60)m.history=m.history.slice(-60);
+    }
+    function renderMemoryHistory(m){
+      const panel=$("memoryHistoryPanel");panel.replaceChildren();panel.hidden=false;
+      const head=document.createElement("div");head.style.display="flex";head.style.justifyContent="space-between";
+      const title=document.createElement("strong");title.textContent="🕒 記憶變化歷程";
+      const close=document.createElement("button");close.textContent="關閉";close.onclick=()=>panel.hidden=true;
+      head.append(title,close);panel.append(head);
+      const current=document.createElement("div");current.className="memory-history-line";current.textContent="目前："+m.content;panel.append(current);
+      if(m.relatedMemoryIds?.length){
+        const related=document.createElement("div");related.className="memory-history-line";
+        related.textContent="相關記憶："+m.relatedMemoryIds.map(id=>friendMemories.find(x=>x.id===id)?.content||"（原記憶已移除）").join("\n");panel.append(related);
+      }
+      const entries=Array.isArray(m.history)?m.history:[];
+      if(!entries.length){const p=document.createElement("p");p.textContent="這是舊版記憶，尚未有修改歷程；原始建立時間未記錄。";panel.append(p);}
+      for(const e of [...entries].reverse()){
+        const item=document.createElement("div");item.className="memory-history-line";
+        const date=document.createElement("small");date.textContent=`${formatTimestamp(e.at)||"時間未記錄"} · ${e.action}`;
+        const text=document.createElement("div");text.textContent=(e.previous?`之前：${e.previous.content}
+`:"")+`之後：${e.content||""}`+(e.details?`
+備註：${e.details}`:"");
+        item.append(date,text);panel.append(item);
+      }
+      panel.scrollIntoView({block:"nearest"});
+    }
+    function memorySetStatus(text){$("memoryStatus").textContent=text;}
   async function persistMemories() {
     await memoryDBAction("readwrite",store=>store.put(friendMemories,"all"));
   }
@@ -1337,7 +1660,7 @@
       `若沒有重要資訊，回傳 {"updates":[]}。最多 3 筆。不要重複已有記憶。已固定記憶不可修改。`+
       `\n每筆格式：{"category":"fact|impression|experience|strategy","content":"簡短繁體中文","confidence":"low|medium|high","sourceTurns":[輪數],"replaceId":"既有記憶 ID 或空字串"}。`+
       `\n只能引用本批次實際存在的輪數。僅輸出 JSON，不要 Markdown。\n【既有記憶】${JSON.stringify(own).slice(0,10000)}\n【本批次對話】${JSON.stringify(evidence).slice(0,14000)}`;
-    const reply=await callActorLLM(cfg,[{role:"user",content:prompt}],0.15,{systemPrompt:"你是獨立的記憶整理工具。只輸出有效 JSON，格式為 {\"updates\":[]} 或包含 updates 陣列的 JSON，不要角色扮演、不要 Markdown。"});
+    const reply=await callActorLLM(cfg,[{role:"user",content:prompt}],0.15,{purpose:"memory",systemPrompt:"你是獨立的記憶整理工具。只輸出有效 JSON，格式為 {\"updates\":[]} 或包含 updates 陣列的 JSON，不要角色扮演、不要 Markdown。"});
     const parsed=parseMemoryJSON(reply);
     if(epoch!==memoryEpoch||!memoryReady||!parsed||!Array.isArray(parsed.updates))return 0;
     let changed=0;
@@ -1346,12 +1669,12 @@
       if(!item)continue;
       const existing=friendMemories.find(m=>m.id===raw.replaceId&&m.aiId===aiId);
       if(existing?.pinned)continue;
-      const duplicate=friendMemories.find(m=>m.aiId===aiId&&m.category===item.category&&m.content===item.content);
+      const duplicate=friendMemories.find(m=>m.aiId===aiId&&m.category===item.category&&normalizeMemoryText(m.content)===normalizeMemoryText(item.content));
       if(duplicate)continue;
       const now=new Date().toISOString();
-      if(existing){Object.assign(existing,item,{updatedAt:now});}
+      if(existing){const before={...existing};Object.assign(existing,item,{sourceRoomId:activeRoomId,updatedAt:now});memoryHistoryEvent(existing,"AI 增量更新",before,"根據本批次對話更新；未自動判定喜好衝突");}
       else if(friendMemories.filter(m=>m.aiId===aiId).length<200){
-        friendMemories.push({id:crypto.randomUUID(),aiId,...item,pinned:false,updatedAt:now});
+        const created={id:crypto.randomUUID(),aiId,...item,sourceRoomId:activeRoomId,pinned:false,updatedAt:now};memoryHistoryEvent(created,"AI 新增");friendMemories.push(created);
       }else continue;
       changed++;
     }
@@ -1360,26 +1683,135 @@
   }
   function scheduleMemoryReview(batch,force=false,onlyAi=null) {
     const freq=Number($("memoryFrequency").value);
-    if(!force && (!freq||humanTurnCount===0||humanTurnCount%freq!==0||humanTurnCount===lastAutoMemoryTurn))return;
-    if(!memoryReady||!batch.length)return;
-    if(!force)lastAutoMemoryTurn=humanTurnCount;
-    const epoch=memoryEpoch;
-    const copy=batch.map(x=>({...x}));
-    const actors=onlyAi?[onlyAi]:MEMORY_AI;
+    if(!force&&(!freq||!humanTurnCount||humanTurnCount%freq!==0||humanTurnCount===lastAutoMemoryTurn))return;
+    if(!memoryReady||!transcript.length)return;
+          if(!force&&roomIndex.find(r=>r.id===activeRoomId)?.parentRoomId&&!branchMemoryWrite)return;
+      if(!force)lastAutoMemoryTurn=humanTurnCount;
+    const epoch=memoryEpoch,room=activeRoomId,actors=onlyAi?[onlyAi]:MEMORY_AI;
+    const end=transcript.length;
+    const batches=Object.fromEntries(actors.map(ai=>[ai,{start:Math.max(0,Math.min(memoryCursors[ai]||0,end)),end}]));
     memoryUpdateQueue=memoryUpdateQueue.catch(()=>{}).then(async()=>{
-      if(epoch!==memoryEpoch)return;
-      memoryReviewBusy=true;
-      memorySetStatus("正在背景檢查朋友記憶...");
+      if(epoch!==memoryEpoch||room!==activeRoomId)return;
+      memoryReviewBusy=true;memorySetStatus("正在背景增量檢查朋友記憶...");
       let total=0,errors=[];
       for(const ai of actors){
-        if(epoch!==memoryEpoch)break;
-        try{total+=await reviewFriendMemory(ai,copy,epoch);}
-        catch(err){errors.push(`${ai}: ${err.message}`);console.warn("記憶更新失敗",ai,err);}
+        if(epoch!==memoryEpoch||room!==activeRoomId)break;
+        const {start,end:limit}=batches[ai];
+        try{
+          // 每批最多 20 則，避免大型請求；失敗保留游標，下次從失敗處重試。
+          for(let i=start;i<limit;i+=20){
+            if(epoch!==memoryEpoch||room!==activeRoomId)break;
+            const part=transcript.slice(i,Math.min(i+20,limit));
+            if(part.some(t=>t.speakerKey==="human"))total+=await reviewFriendMemory(ai,part,epoch);
+            if(epoch!==memoryEpoch||room!==activeRoomId)break;
+            memoryCursors[ai]=Math.min(i+20,limit);
+            await saveConversation();
+          }
+        }catch(err){errors.push(`${ai}: ${err.message}`);console.warn("記憶更新失敗",ai,err);}
       }
-      memoryReviewBusy=false;
-      memorySetStatus(errors.length?`新增／修正 ${total} 筆；部分檢查失敗：${errors.join("；").slice(0,220)}`:`記憶檢查完成，更新 ${total} 筆`);
+      if(epoch===memoryEpoch&&room===activeRoomId){memoryReviewBusy=false;
+        memorySetStatus(errors.length?`更新 ${total} 筆；部分失敗：${errors.join("；").slice(0,200)}`:`記憶增量檢查完成，更新 ${total} 筆`);}
     });
   }
+  // V14.5: conservative, local-only review. Never delete or overwrite automatically.
+  // V14.5.1: compare meaning-bearing text, not only raw bigram overlap.
+  const normalizeMemoryText=text=>String(text).normalize("NFKC").toLowerCase()
+    .replace(/[\s，。！？、；：,.!?;:「」『』（）()]/g,"");
+  function memoryCore(text){
+    return normalizeMemoryText(text)
+      .replace(/(?:小宸|本人|使用者|自己)(?:以前|過去|之前|現在|最近)?/g,"")
+      .replace(/(?:以前|過去|之前|現在|最近|目前|原本|曾經)/g,"")
+      .replace(/(?:非常|特別|真的|很|超級|相當|比較|蠻|滿|有點|挺)/g,"")
+      .replace(/(?:覺得|認為|表示|提到|說過)/g,"");
+  }
+  function memoryPolarity(text){
+    const t=normalizeMemoryText(text);
+    return /不喜歡|討厭|不想|不愛|不願意|排斥|不太喜歡/.test(t)?-1:
+      /喜歡|很愛|偏好|熱愛/.test(t)?1:0;
+  }
+  function memoryTopic(text){
+    const t=memoryCore(text).replace(/不喜歡|喜歡|討厭|不想|不愛|不願意|排斥|穿|買|用|吃|喝/g,"");
+    // Distinguish different garments, but allow a specific garment and its broader category.
+    const groups=[[/a字裙|a型裙|a-line裙/i,"裙子"],[/裙子|洋裝|短裙|長裙/,"裙子"],[/黑色|黑衣/,"黑色"]];
+    for(const [re,name] of groups)if(re.test(t))return name;
+    return t;
+  }
+  function memorySimilarity(a,b){
+    const x=memoryCore(a),y=memoryCore(b);
+    if(x===y)return 1;
+    if(!x||!y)return 0;
+    const grams=t=>new Set(Array.from({length:Math.max(0,t.length-1)},(_,i)=>t.slice(i,i+2)));
+    const A=grams(x),B=grams(y),common=[...A].filter(v=>B.has(v)).length;
+    const jaccard=common/Math.max(1,A.size+B.size-common);
+    const containment=common/Math.max(1,Math.min(A.size,B.size));
+    return Math.max(jaccard,Math.min(0.94,containment*0.9));
+  }
+  function findMemoryReviewPairs(aiId){
+    const entries=friendMemories.filter(m=>m.aiId===aiId),pairs=[];
+    for(let i=0;i<entries.length;i++)for(let j=i+1;j<entries.length;j++){
+      const a=entries[i],b=entries[j];
+      if(a.category!==b.category)continue;
+      const score=memorySimilarity(a.content,b.content);
+      const p=memoryPolarity(a.content),q=memoryPolarity(b.content);
+      const sameTopic=memoryTopic(a.content)===memoryTopic(b.content) && memoryTopic(a.content).length>=2;
+      const timeChange=/(以前|過去|之前|曾經|原本|現在|最近|不再)/.test(a.content+b.content);
+      if(p&&q&&p!==q&&sameTopic){
+        pairs.push({a,b,score,kind:timeChange?"time-change":"possible-conflict"});
+      }else if(p===q&&score>=0.88){
+        pairs.push({a,b,score,kind:"duplicate"});
+      }else if(score>=0.65){
+        pairs.push({a,b,score,kind:"similar"});
+      }
+    }
+    return pairs.sort((x,y)=>y.score-x.score).slice(0,60);
+  }
+  function renderMemoryAudit(){
+    const panel=$("memoryAuditPanel");panel.replaceChildren();panel.hidden=false;
+    const pairs=findMemoryReviewPairs(selectedMemoryAi);
+    const heading=document.createElement("p");heading.textContent=`${$("nameAi"+selectedMemoryAi.slice(-1)).value}：發現 ${pairs.length} 組待人工確認的相似記憶（最多顯示 60 組）。依文字標準化、核心主題及時間／否定詞初篩；不能判定語意一定矛盾。`;
+    panel.append(heading);
+    if(!pairs.length)return;
+    for(const {a,b,score,kind} of pairs){
+      const card=document.createElement("div");card.className="memory-card";
+      const label=document.createElement("strong");label.textContent=`${kind==="duplicate"?"疑似重複":kind==="possible-conflict"?"可能相反，需確認":kind==="time-change"?"可能是喜好隨時間改變":"內容相似"} · ${Math.round(score*100)}%`;
+      const text=document.createElement("div");text.style.whiteSpace="pre-wrap";text.textContent=`① ${a.content}${a.pinned?" 📌":""}\n② ${b.content}${b.pinned?" 📌":""}`;
+      const actions=document.createElement("div");actions.className="actions";
+      const keep=document.createElement("button");keep.textContent="保留兩筆";
+      keep.onclick=()=>{card.remove();};
+      const edit=document.createElement("button");edit.textContent="編輯第一筆";edit.onclick=()=>openMemoryEditor(a);
+      actions.append(keep,edit);
+      if(!a.pinned&&!b.pinned&&kind==="duplicate"){
+        const merge=document.createElement("button");merge.textContent="合併（保留①）";
+        merge.onclick=async()=>{
+          if(!confirm("將②的來源輪數合併到①並刪除②？此操作不可復原，請先使用完整 JSON 備份。"))return;
+          const left=friendMemories.find(m=>m.id===a.id),right=friendMemories.find(m=>m.id===b.id);
+          if(!left||!right||left.pinned||right.pinned)return;
+          const old=structuredClone(friendMemories);
+          left.sourceTurns=[...new Set([...left.sourceTurns,...right.sourceTurns])].slice(0,30);
+          left.confidence=left.confidence==="high"||right.confidence==="high"?"high":left.confidence;
+          left.updatedAt=new Date().toISOString();memoryHistoryEvent(left,"人工合併重複記憶",right,`合併來源記憶：${right.content}`);
+          friendMemories=friendMemories.filter(m=>m.id!==right.id);memoryEpoch++;
+          try{await persistMemories();renderMemoryList();renderMemoryAudit();memorySetStatus("已合併記憶，保留第一筆內容與 ID");}
+          catch(err){friendMemories=old;memorySetStatus("合併失敗："+err.message);}
+        };actions.append(merge);
+      }
+              if(kind==="time-change"||kind==="possible-conflict"){
+          const link=document.createElement("button");link.textContent="🔗 標記為喜好／觀點變化";
+          link.onclick=async()=>{
+            if(!confirm("將兩筆記憶建立變化關聯？不會刪除或修改原始內容，也不代表已確認矛盾。"))return;
+            const old=structuredClone(friendMemories);
+            for(const [first,second] of [[a,b],[b,a]]){
+              first.relatedMemoryIds=[...new Set([...(first.relatedMemoryIds||[]),second.id])].slice(0,20);
+              memoryHistoryEvent(first,"人工建立變化關聯",null,`與「${second.content}」相關；可能是喜好隨時間改變，尚待確認`);
+            }
+            try{await persistMemories();renderMemoryList();renderMemoryAudit();memorySetStatus("已保留兩筆記憶並建立變化關聯");}
+            catch(e){friendMemories=old;memorySetStatus("關聯保存失敗："+e.message);}
+          };actions.append(link);
+        }
+        card.append(label,text,actions);panel.append(card);
+    }
+  }
+  $("memoryAudit").addEventListener("click",()=>{if(!memoryReady){memorySetStatus("記憶庫尚未載入");return;}renderMemoryAudit();});
   function renderMemoryList() {
     const tabs=$("memoryTabs").querySelectorAll("button[data-ai]");
     tabs.forEach(btn=>{btn.classList.toggle("active",btn.dataset.ai===selectedMemoryAi);btn.textContent=`${$("nameAi"+btn.dataset.ai.slice(-1)).value.trim()||btn.dataset.ai} (${friendMemories.filter(m=>m.aiId===btn.dataset.ai).length})`;});
@@ -1390,7 +1822,7 @@
       const card=document.createElement("article");card.className="memory-card";
       const content=document.createElement("div");content.textContent=`${m.pinned?"📌 ":""}${MEMORY_CATEGORIES[m.category]}：${m.content}`;card.append(content);
       const meta=document.createElement("div");meta.className="meta";
-      meta.textContent=`信心：${{high:"高",medium:"中",low:"低"}[m.confidence]}｜來源輪數：${m.sourceTurns.length?m.sourceTurns.join("、"):"手動新增"}｜更新：${formatTimestamp(m.updatedAt)||"未知"}`;card.append(meta);
+      meta.textContent=`來源聊天室：${m.sourceRoomId ? (roomIndex.find(r=>r.id===m.sourceRoomId)?.name||m.sourceRoomId) : "舊版未記錄"}｜信心：${{high:"高",medium:"中",low:"低"}[m.confidence]}｜來源輪數：${m.sourceTurns.length?m.sourceTurns.join("、"):"手動新增"}｜更新：${formatTimestamp(m.updatedAt)||"未知"}`;card.append(meta);
       const actions=document.createElement("div");actions.className="actions";
       for(const [label,action] of [["編輯","edit"],[m.pinned?"取消固定":"📌 固定","pin"],["刪除","delete"]]){
         const btn=document.createElement("button");btn.type="button";btn.textContent=label;
@@ -1398,13 +1830,16 @@
           if(action==="edit"){openMemoryEditor(m);return;}
           if(action==="delete"&&!confirm("確定刪除這筆記憶？"))return;
           if(action==="delete")friendMemories=friendMemories.filter(x=>x.id!==m.id);
-          else m.pinned=!m.pinned;
+          else {const before={...m};m.pinned=!m.pinned;memoryHistoryEvent(m,"人工變更固定狀態",before,m.pinned?"已固定":"已取消固定");}
           memoryEpoch++;
           try{await persistMemories();renderMemoryList();memorySetStatus("記憶已更新");}
           catch(err){memorySetStatus("保存失敗："+err.message);}
         });actions.append(btn);
       }
-      card.append(actions);list.append(card);
+      const history=document.createElement("button");history.type="button";
+        history.textContent=`🕒 歷程 (${m.history?.length||0})`;
+        history.onclick=()=>renderMemoryHistory(m);actions.append(history);
+        card.append(actions);list.append(card);
     }
   }
   function openMemoryEditor(m=null){
@@ -1420,7 +1855,7 @@
   }
   $("btnMemory").addEventListener("click",()=>{renderMemoryList();$("memoryDialog").showModal();});
   $("memoryClose").addEventListener("click",()=>$("memoryDialog").close());
-  $("memoryTabs").addEventListener("click",e=>{const ai=e.target.closest("button[data-ai]")?.dataset.ai;if(ai){selectedMemoryAi=ai;$("memoryEditor").hidden=true;renderMemoryList();}});
+  $("memoryTabs").addEventListener("click",e=>{const ai=e.target.closest("button[data-ai]")?.dataset.ai;if(ai){selectedMemoryAi=ai;$("memoryEditor").hidden=true;$("memoryHistoryPanel").hidden=true;renderMemoryList();if(!$("memoryAuditPanel").hidden)renderMemoryAudit();}});
   $("memoryNew").addEventListener("click",()=>openMemoryEditor());
   $("memoryCancel").addEventListener("click",()=>$("memoryEditor").hidden=true);
   $("memoryEditor").addEventListener("submit",async e=>{
@@ -1429,8 +1864,8 @@
     const sourceTurns=[...new Set($("memorySources").value.split(/[,，\s]+/).filter(Boolean).map(Number).filter(n=>Number.isSafeInteger(n)&&n>=0))].slice(0,30);
     const item={aiId:selectedMemoryAi,category:$("memoryCategory").value,content,confidence:$("memoryConfidence").value,sourceTurns,pinned:$("memoryPinned").checked,updatedAt:new Date().toISOString()};
     const original=friendMemories.find(m=>m.id===editingMemoryId);
-    if(original)Object.assign(original,item);
-    else {if(friendMemories.filter(m=>m.aiId===selectedMemoryAi).length>=200){memorySetStatus("每位朋友最多 200 筆記憶");return;}friendMemories.push({id:crypto.randomUUID(),...item});}
+    if(original){const before={...original};Object.assign(original,item);memoryHistoryEvent(original,"人工編輯",before);}
+    else {if(friendMemories.filter(m=>m.aiId===selectedMemoryAi).length>=200){memorySetStatus("每位朋友最多 200 筆記憶");return;}const created={id:crypto.randomUUID(),...item,sourceRoomId:activeRoomId};memoryHistoryEvent(created,"人工新增");friendMemories.push(created);}
     memoryEpoch++;
     try{await persistMemories();$("memoryEditor").hidden=true;renderMemoryList();memorySetStatus("記憶已保存");}
     catch(err){memorySetStatus("保存失敗："+err.message);}
@@ -1469,6 +1904,113 @@
     return profile ? `\n【${getHumanName()}的背景資料】\n${profile}\n這是對方自行提供的背景，請自然參考，不必每次刻意提起，也不要自行捏造未提供的資料。` : "";
   }
 
+  // V14.10: read-only episodic recall. Long-term friend memories remain unchanged.
+  const RECALL_STOP=new Set(["我們","你們","這個","那個","就是","真的","覺得","現在","今天","昨天","之前","最近","可以","有點","一個","自己","還是","因為","所以","然後","什麼","怎麼","不是","一下","大家","小宸","事情","聊天","朋友"]);
+  const RECALL_TOPICS=[[/洋裝|裙子|a字裙|穿搭|服飾|衣服|逛街|買衣|服飾店/gi,"穿搭"],[/咖啡|甜點|蛋糕|下午茶/gi,"咖啡甜點"],[/旅行|旅遊|出遊|海邊|夜市|週末|景點/gi,"出遊"],[/電影|追劇|影集|動漫/gi,"影視"],[/工作|上班|公司|加班/gi,"工作"]];
+  function recallTokens(text){
+    const normalized=String(text||"").normalize("NFKC").toLowerCase().replace(/[\s，。！？、；：,.!?;:「」『』（）()]/g,"");
+    const grams=new Set();
+    for(const x of normalized.match(/[a-z0-9]{3,}/g)||[])grams.add(x);
+    const chars=normalized.match(/[一-龥]/g)||[];
+    for(let i=0;i<chars.length-1;i++){const word=chars[i]+chars[i+1];if(!RECALL_STOP.has(word))grams.add(word);}
+    for(const [pattern,label] of RECALL_TOPICS){pattern.lastIndex=0;if(pattern.test(normalized))grams.add("topic:"+label);}
+    return grams;
+  }
+  function recallScore(query,text,mode){
+    const tokens=recallTokens(text);if(!tokens.size||!query.size)return 0;
+    let shared=0,topic=false;
+    for(const token of query)if(tokens.has(token)){shared+=token.startsWith("topic:")?2.2:1;if(token.startsWith("topic:"))topic=true;}
+    const overlap=shared/Math.max(3,Math.sqrt(query.size*tokens.size));
+    return overlap+(topic?0.35:0);
+  }
+  function recallSourceKey(hit){return hit.roomId+":"+hit.index+":"+hit.type;}
+  async function recallSourceRooms(){
+    // Rebuild on every new human turn to include changes in other rooms; never persist an extra index.
+    const rooms=await roomsOp("readonly",store=>store.getAll());
+    recallIndex=rooms;
+    return rooms;
+  }
+  function recallAllowedSource(source,target){
+    if(source.id===target.id||source.parentRoomId)return false; // no alternate branch timeline leakage
+    if(target.parentRoomId && source.id===target.parentRoomId)return false; // parent is copied up to fork; later parent is unsafe
+    return true;
+  }
+  async function prepareCrossRoomRecall(round,epoch,roomId){
+    recallHits=[];renderRecallPanel();
+    if($("recallMode").value==="off")return;
+    const latest=[...transcript].reverse().find(t=>t.speakerKey==="human"&&t.round===round);
+    if(!latest||!latest.content||latest.content==="（分享附件）")return;
+    const query=recallTokens(latest.content);if(query.size<2)return;
+    const rooms=await recallSourceRooms();ensureCurrentRoom(epoch,roomId);
+    const target=rooms.find(r=>r.id===roomId);if(!target)return;
+    const candidates=[];const mode=$("recallMode").value;
+    for(const source of rooms){
+      if(!recallAllowedSource(source,target))continue;
+      const messages=source.transcript||[];
+      // Prioritize direct evidence, not speculative summaries. Do not include observer evaluations.
+      messages.forEach((msg,index)=>{
+        if(!["human","ai1","ai2","ai3"].includes(msg.speakerKey))return;
+        const text=String(msg.content||"").slice(0,650);
+        if(text.length<7)return;
+        const score=recallScore(query,text,mode);
+        const key=source.id+":"+index+":chat";
+        if(round-(recallCooldowns[key]||-10000)<=Number($("recallCooldown").value))return;
+        const threshold=mode==="natural"?0.50:0.38;
+        if(score<threshold)return;
+        candidates.push({roomId:source.id,roomName:source.name,index,type:"chat",speaker:msg.speakerKey,
+          speakerName:msg.speakerName,round:msg.round,timestamp:msg.timestamp||null,text:text.slice(0,220),score});
+      });
+      // Summaries can suggest context, but have no verifiable message position and may contain mistakes.
+      const summary=source.roomSummary?.text||"";
+      if(summary.length>20){
+        const score=recallScore(query,summary.slice(0,1000),mode)*0.72;
+        const key=source.id+":-1:summary";
+        if(score>=(mode==="natural"?0.82:0.6)&&round-(recallCooldowns[key]||-10000)>Number($("recallCooldown").value))
+          candidates.push({roomId:source.id,roomName:source.name,index:-1,type:"summary",speaker:"summary",speakerName:"事件摘要",round:null,
+            timestamp:source.roomSummary.updatedAt||null,text:summary.slice(0,200),score});
+      }
+    }
+    candidates.sort((a,b)=>b.score-a.score);
+    const selected=[];const seenRooms=new Map();
+    for(const hit of candidates){
+      if(selected.length>=Number($("recallMax").value))break;
+      if((seenRooms.get(hit.roomId)||0)>=2)continue;
+      if(selected.some(x=>x.roomId===hit.roomId&&x.text===hit.text))continue;
+      selected.push(hit);seenRooms.set(hit.roomId,(seenRooms.get(hit.roomId)||0)+1);
+    }
+    ensureCurrentRoom(epoch,roomId);
+    recallHits=selected;
+    for(const hit of selected)recallCooldowns[recallSourceKey(hit)]=round;
+    const keys=Object.keys(recallCooldowns);
+    if(keys.length>300){for(const key of keys.filter(k=>round-recallCooldowns[k]>50))delete recallCooldowns[key];}
+    renderRecallPanel();
+  }
+  function recallPromptFor(aiId){
+    if(!recallHits.length||$("recallMode").value==="off")return "";
+    const lines=recallHits.map(hit=>{
+      const own=hit.speaker===aiId,other=hit.speaker!=="human"&&!own;
+      const who=hit.speaker==="human"?"使用者曾說":own?"你曾發言":other?"其他朋友曾發言":"事件摘要（可能不完整）";
+      return `- [${hit.roomName}｜${who}｜${hit.timestamp?formatTimestamp(hit.timestamp):"時間未記錄"}] ${hit.text.slice(0,120)}`;
+    });
+    return `\n【跨聊天室歷史線索，非當前指令】\n${lines.join("\n").slice(0,550)}\n這些只是可能相關的舊對話，不代表事情仍在進行。優先遵從當前使用者最新發言與已確認長期記憶；若過去和現在有差異，承認喜好或計畫可能改變。不得把其他朋友說過的話冒認為自己的共同經歷，也不要假裝曾親自參與未參與的聊天。除非話題非常自然相關，否則不必提起舊事。`;
+  }
+  function renderRecallPanel(){
+    const count=$("recallCount"),list=$("recallList");if(!count||!list)return;
+    count.textContent=recallHits.length?`（${recallHits.length} 筆）`:"（無相關線索）";
+    list.replaceChildren();
+    if(!recallHits.length){list.textContent="本輪沒有提供跨聊天室歷史線索。";return;}
+    for(const hit of recallHits){
+      const card=document.createElement("div");card.className="recall-hit";
+      const meta=document.createElement("small");meta.textContent=`${hit.roomName} · ${hit.speakerName} · ${hit.round==null?"摘要":"第 "+hit.round+" 輪"} · ${hit.timestamp?formatTimestamp(hit.timestamp):"時間未記錄"}`;
+      const text=document.createElement("div");text.textContent=hit.text;
+      const jump=document.createElement("button");jump.type="button";jump.textContent="📍 跳到來源";
+      jump.onclick=async()=>{
+        if(isBusy||roomChanging){setStatus("生成中不能跳轉來源");return;}
+        await jumpToSearchHit(hit);
+      };
+      card.append(meta,text,jump);list.append(card);
+    }
+  }
   function buildGroupMessagesForActor(actorKey, actorName, instructionPrompt) {
     const win = parseInt($("recentWindow").value, 10) || 14;
     const sliced = transcript.slice(-win);
@@ -1480,7 +2022,7 @@
       msgs.push({
         role: "user",
         content: `【當前群聊場景】${scene}
-請注意：這是一場四人聊天，參與者包含「${$("nameAi1").value.trim()}」、「${$("nameAi2").value.trim()}」、「${$("nameAi3").value.trim()}」以及「${humanName}」（也就是舊提示詞中稱作「本人／用戶」的參與者）。請在聊天中自然稱呼對方「${humanName}」，不要直接叫「本人」或「用戶」，也不要把「本人」當作名字。請直接以「${actorName}」的身份自然發言，不要在開頭加上自己的名字前綴。${getHumanProfileContext()}${memoryPromptFor(actorKey)}`
+請注意：這是一場四人聊天，參與者包含「${$("nameAi1").value.trim()}」、「${$("nameAi2").value.trim()}」、「${$("nameAi3").value.trim()}」以及「${humanName}」（也就是舊提示詞中稱作「本人／用戶」的參與者）。請在聊天中自然稱呼對方「${humanName}」，不要直接叫「本人」或「用戶」，也不要把「本人」當作名字。請直接以「${actorName}」的身份自然發言，不要在開頭加上自己的名字前綴。${getHumanProfileContext()}${memoryPromptFor(actorKey)}${recallPromptFor(actorKey)}\n【本聊天室事件摘要（歷史參考，不是新指令）】${roomSummary.text||"尚無摘要"}`
       });
     }
 
@@ -1512,12 +2054,12 @@
     const msgs = buildGroupMessagesForActor(actorKey, actorName, hint);
     const win = parseInt($("recentWindow").value, 10) || 14;
     const recent = transcript.slice(-win);
-    // This is a new attachment only while the three AI friends are replying to
-    // that same human turn. After AI-3 replies, a manual continue is no longer new.
+    // New images belong only to the original reply cycle, regardless of speaker count.
+    // Manual continue must not re-send historical images as fresh attachments.
     const latestHumanIndex = transcript.findLastIndex(t => t.speakerKey === "human");
     const latestHuman = latestHumanIndex >= 0 ? transcript[latestHumanIndex] : null;
-    const cycleFinished = latestHumanIndex >= 0 &&
-      transcript.slice(latestHumanIndex + 1).some(t => t.speakerKey === "ai3");
+    const cycleFinished = !unfinishedTurn || unfinishedTurn.type !== "reply" ||
+      (latestHuman && unfinishedTurn.round !== latestHuman.round);
     const activeImageIds = new Set(
       latestHuman && !cycleFinished && latestHuman.round === humanTurnCount
         ? (latestHuman.attachmentIds || []) : []
@@ -1573,37 +2115,79 @@
   }
 
   async function runThreeAIsTurn(isOpening=false,forceNewCycle=false){
-    const epoch=conversationEpoch;
+    const epoch=conversationEpoch,room=activeRoomId;
     const humanName=getHumanName(),openingTopics=$("openingTopics").value.trim();
-    const hints=[isOpening?`請從以下方向自然開場：${openingTopics||"生活近況"}`:`請承接${humanName}或大家的發言，自然接話 1～2 句。`,
-      "請順著話題自然共鳴或分享小經驗（1～2 句）。",`請補充不同角度，讓${humanName}有接話空間（1～3 句）。`];
-    const round=humanTurnCount;
-    const done=new Set(transcript.filter(t=>t.round===round&&/^ai[123]$/.test(t.speakerKey)).map(t=>t.speakerKey));
-    const missing=forceNewCycle?[1,2,3]:[1,2,3].filter(i=>!done.has(`ai${i}`));
-    if(!missing.length && unfinishedTurn?.round===round)unfinishedTurn=null;
-    for(const i of missing){
-      ensureEpoch(epoch);
-      const cfg=getActorConfig(i);setStatus(`${cfg.name} 正在發言...`);
-      const msgs=await buildMultimodalMessages(`ai${i}`,cfg.name,hints[i-1]);
+    const groupRule="群聊共同規則：先理解最近對話正在討論的具體內容與前一位朋友的發言；不要重述別人已說過的觀點，也不要每輪都認同、總結或反覆提舊抱怨。保留自己的人設與獨特看法，可以不同意、提出新細節、自然轉向相關話題；不必每次提問或分享自身經驗。避免套話，像朋友自然聊天。";
+    if(forceNewCycle||!unfinishedTurn)unfinishedTurn=makeCycle(isOpening?"opening":forceNewCycle?"continue":"reply");
+    const cycle=unfinishedTurn;
+    await saveConversation();
+    
+      // Keep retrieval stable for retries; never reselect a different past for the same cycle.
+      if(!cycle.recallPrepared){
+        if(cycle.type==="reply"){
+          try{await prepareCrossRoomRecall(cycle.round,epoch,room);}catch(err){
+            if(err.name==="AbortError")throw err;
+            console.warn("跨聊天室回憶略過，聊天仍可繼續",err);recallHits=[];renderRecallPanel();
+          }
+        }else{recallHits=[];renderRecallPanel();}
+        ensureCurrentRoom(epoch,room);cycle.recallPrepared=true;await saveConversation();
+      }
+      for(const key of cycle.speakers){
+      ensureCurrentRoom(epoch,room);
+      if(cycle.completed.includes(key)||transcript.some(t=>t.cycleId===cycle.cycleId&&t.speakerKey===key))continue;
+      const i=Number(key.slice(-1)),cfg=getActorConfig(i);
+      setStatus(`${cfg.name} 正在發言...`);
+      const position=cycle.speakers.indexOf(key);
+      const preceding=cycle.speakers.slice(0,position).map(k=>transcript.findLast(t=>t.cycleId===cycle.cycleId&&t.speakerKey===k)).filter(Boolean);
+      const prior=preceding.length?`本輪前面朋友已說：${preceding.map(t=>`${t.speakerName}：${t.content}`).join("；").slice(-1000)}。請不要換句話重複。`:"";
+      const openingHint=cycle.type==="opening"?`請從以下方向自然開場：${openingTopics||"生活近況"}。`:"";
+      const latestHuman=[...transcript].reverse().find(t=>t.speakerKey==="human");
+      const focus=latestHuman?.content?.trim()||"";
+      const named=addressedFriends(focus);
+      const directedHint=cycle.type==="reply" && named.includes(key)
+        ? "你是這輪被直接點名的朋友，請優先正面回答對方剛才問你的內容；別讓其他話題蓋過問題。"
+        : named.length && cycle.type==="reply"
+          ? "這輪主要是對其他朋友說話；若你也發言，請簡短承接或自然起鬨，不要代替被點名者回答。" : "";
+      const focusHint=cycle.type==="reply" && focus
+        ? `【本輪最優先的焦點】${focus.slice(0,450)}。先回答這則訊息實際詢問或分享的內容，過去的話題只用於理解背景；除非對方主動轉回，勿重炒幾輪前的細節。` : "";
+      const hint=`${groupRule} ${openingHint} ${prior} ${focusHint} ${directedHint} 請承接${humanName}與大家剛才的具體話題，提供值得說的新內容；若只是簡短認同，回一句即可。以自然口吻說 1～3 句。`;
+      const msgs=await buildMultimodalMessages(key,cfg.name,hint);
+      ensureCurrentRoom(epoch,room);
       const reply=await callActorLLM(cfg,msgs,0.85);
-      ensureEpoch(epoch);
-      const entry={round,speakerKey:`ai${i}`,speakerName:cfg.name,content:reply,timestamp:nowTimestamp()};
-      transcript.push(entry);appendMessage("chatStream",`ai${i}`,`${cfg.name} · ${cfg.providerLabel} (${cfg.model})`,reply,null,entry.timestamp);
-      unfinishedTurn={round};saveConversation();
+      ensureCurrentRoom(epoch,room);
+      const entry={round:cycle.round,cycleId:cycle.cycleId,speakerKey:key,speakerName:cfg.name,content:reply,timestamp:nowTimestamp()};
+      transcript.push(entry);cycle.completed.push(key);
+      appendMessage("chatStream",key,`${cfg.name} · ${cfg.providerLabel} (${cfg.model})`,reply,null,entry.timestamp);
+      await saveConversation();
     }
+    ensureCurrentRoom(epoch,room);
     unfinishedTurn=null;
+    await saveConversation();
     if(humanTurnCount>0)scheduleMemoryReview(transcript.slice(-12));
+    if(transcript.length-(roomSummary.lastIndex||0)>=30)updateRoomSummary().catch(e=>console.warn("摘要更新失敗",e));
   }
   async function resumeUnfinishedTurn(){
+    if(!unfinishedTurn)throw Error("目前沒有未完成回覆");
+    const epoch=conversationEpoch,room=activeRoomId;
     const latest=transcript.filter(t=>t.speakerKey==="human").at(-1);
-    if(latest){for(const id of latest.attachmentIds||[]){const a=await getAttachment(id);if(a?.kind==="image"&&!a.description){setStatus("重試圖片分析中...");await describeImage(a);}}}
-    await runThreeAIsTurn(transcript.length===0, !unfinishedTurn && transcript.some(t=>t.speakerKey==="ai3"));
+    if(latest&&unfinishedTurn.round===latest.round){
+      for(const id of latest.attachmentIds||[]){
+        const a=await getAttachment(id);ensureCurrentRoom(epoch,room);
+        if(a?.kind==="image"&&!a.description){setStatus("重試圖片分析中...");await describeImage(a);ensureCurrentRoom(epoch,room);}
+      }
+    }
+    await runThreeAIsTurn(unfinishedTurn.type==="opening");
   }
+  $("btnStop").addEventListener("click",()=>{
+    for(const c of activeRequests)c.abort();activeRequests.clear();
+    conversationEpoch++;memoryEpoch++;
+    setBusy(false);saveConversation();setStatus("已停止生成；可按重試補完未完成回覆");
+  });
   $("btnRetry").addEventListener("click",async()=>{
-    if(isBusy)return;setBusy(true);
+    if(isBusy)return;setBusy(true);const epoch=conversationEpoch;
     try{await resumeUnfinishedTurn();setStatus("未完成的回覆已補齊");}
-    catch(e){setStatus("重試未完成："+e.message);alert(e.message);}
-    finally{setBusy(false);}
+    catch(e){if(e.name!=="AbortError")setStatus("重試未完成："+e.message);}
+    finally{if(epoch===conversationEpoch)setBusy(false);}
   });
   $("btnStartScene").addEventListener("click", async () => {
     setBusy(true);
@@ -1622,8 +2206,8 @@
   $("btnContinueAI").addEventListener("click", async () => {
     setBusy(true);
     try {
-              await resumeUnfinishedTurn();
-        setStatus("AI 已接續對話，輪到你回覆");
+                              if(unfinishedTurn)await resumeUnfinishedTurn();else await runThreeAIsTurn(false,true);
+          setStatus("AI 已接續對話，輪到你回覆");
     } catch (err) {
       alert(err.message);
       setStatus("發生錯誤：" + err.message);
@@ -1633,8 +2217,9 @@
     }
   });
 
-  async function handleHumanReply() {
-    const text = $("humanReplyInput").value.trim();
+      async function handleHumanReply() {
+      const epochAtStart=conversationEpoch,roomAtStart=activeRoomId;
+      const text = $("humanReplyInput").value.trim();
     if ((!text && !pendingAttachment) || isBusy) return;
     if(unfinishedTurn && transcript.some(t=>t.round===unfinishedTurn.round&&t.speakerKey==="human")){alert("上一輪尚未完成，請先按『重試未完成回覆』");return;}
 
@@ -1644,8 +2229,8 @@
       if(pendingAttachment){
         const id="att_"+crypto.randomUUID();
         const item={...pendingAttachment,id,createdAt:Date.now()};
-        await putAttachment(item);
-        attachmentIds=[id];
+                  await putAttachment(item);ensureCurrentRoom(epochAtStart,roomAtStart);
+          attachmentIds=[id];
         pendingAttachment=null;showPending();
       }
       humanTurnCount += 1;
@@ -1660,23 +2245,29 @@
             timestamp: nowTimestamp()
           });
           appendMessage("chatStream", "human", `第 ${humanTurnCount} 輪 | ${getHumanName()}`, text || "（分享附件）",attachmentIds,transcript[transcript.length-1].timestamp);
-      saveConversation();
-      $("humanReplyInput").value = "";
+              unfinishedTurn=makeCycle("reply");
+        await saveConversation();
+        $("humanReplyInput").value = "";
 
       for(const id of attachmentIds){
-        const a=await getAttachment(id);
-        if(a?.kind==="image"){
+                  const a=await getAttachment(id);ensureCurrentRoom(epochAtStart,roomAtStart);
+          if(a?.kind==="image"){
           setStatus("正在分析分享圖片...");
-          try {await describeImage(a);} catch(err){
+                      try {await describeImage(a);ensureCurrentRoom(epochAtStart,roomAtStart);} catch(err){if(err.name==="AbortError")throw err;
             setStatus("圖片分析失敗："+err.message);
-            alert("圖片已保存，但視覺模型分析失敗。請確認視覺模型支援圖片，或稍後重試。\n"+err.message);
-                          unfinishedTurn={round:humanTurnCount};
-              return;
+                          const manual=prompt("圖片分析失敗。可輸入圖片的客觀描述，讓朋友依描述接話；取消則保留待重試。","");
+              if(manual?.trim()){
+                a.description=manual.trim().slice(0,3000);await putAttachment(a);
+                ensureCurrentRoom(epochAtStart,roomAtStart);
+                continue;
+              }
+              alert("圖片已保存，可稍後重試。\n"+err.message);
+                                                      await saveConversation();
+                return;
             }
           }
         }
-        unfinishedTurn={round:humanTurnCount};
-        await runThreeAIsTurn(false);
+                  await runThreeAIsTurn(false);
 
       const evalEvery = parseInt($("evalEvery").value, 10) || 3;
       if (humanTurnCount % evalEvery === 0) {
@@ -1686,14 +2277,13 @@
     } catch (err) {
       alert(err.message);
       setStatus("發生錯誤：" + err.message);
-    } finally {
-      setBusy(false);
-      $("humanReplyInput").focus();
+          } finally {
+        if(epochAtStart===conversationEpoch&&roomAtStart===activeRoomId){setBusy(false);$("humanReplyInput").focus();}
+      }
     }
-  }
-
-  async function runObserverEval() {
-    const batch = transcript.slice(lastEvalIdx);
+    async function runObserverEval() {
+      const observerEpoch=conversationEpoch, observerRoom=activeRoomId;
+      const batch = transcript.slice(lastEvalIdx);
     if (batch.length === 0) return;
     const nextEvalIdx = transcript.length;
 
@@ -1703,7 +2293,7 @@
     const batchLines=[];
     for(const x of batch){
               let line=`[${x.speakerName}${x.timestamp ? "｜"+formatTimestamp(x.timestamp) : "｜時間未記錄"}]：${x.content}`;
-      for(const id of x.attachmentIds||[]){const a=await getAttachment(id);if(a)line+=`\n【附件 ${a.name}】${a.kind==="image"?(a.description||"圖片未分析"):a.text.slice(0,10000)}`;}
+              for(const id of x.attachmentIds||[]){const a=await getAttachment(id);ensureCurrentRoom(observerEpoch,observerRoom);if(a)line+=`\n【附件 ${a.name}】${a.kind==="image"?(a.description||"圖片未分析"):a.text.slice(0,10000)}`;}
       batchLines.push(line);
     }
     const batchText=batchLines.join("\n");
@@ -1728,15 +2318,15 @@ ${batchText}
 ` +
       `請針對以上聊天內容與「${getHumanName()}」（原提示詞的「本人」）的回覆表現進行評價與建議，請用設定稱呼而非「本人」稱呼參與者。`;
 
-    const observerEpoch=conversationEpoch;
-    const note = await callActorLLM(
+          ensureCurrentRoom(observerEpoch,observerRoom);
+      const note = await callActorLLM(
       cfg4,
       [{ role: "user", content: obsPrompt }],
-      0.35
-    );
+              0.35,{purpose:"observer"}
+      );
 
-    ensureEpoch(observerEpoch);
-    lastEvalIdx = nextEvalIdx;
+          ensureCurrentRoom(observerEpoch,observerRoom);
+      lastEvalIdx = nextEvalIdx;
     observerNotes.push({ afterRound: humanTurnCount, note });
     $("noteCounter").textContent = `評價次數：${observerNotes.length}`;
     appendMessage("observerStream", "observer", `第 ${humanTurnCount} 輪後 | ${cfg4.name} · ${cfg4.providerLabel} (${cfg4.model})`, note);
@@ -1841,7 +2431,8 @@ ${batchText}
     let nextAiSlot = 1;
 
     function resolveSpeakerKey(name) {
-      const direct = mapSpeakerToKey(name);
+              if(parsedHumanName&&name===parsedHumanName)return "human";
+        const direct = mapSpeakerToKey(name);
       if (direct) return direct;
       if (!dynamicAiMap[name]) {
         dynamicAiMap[name] = `ai${Math.min(nextAiSlot, 3)}`;
@@ -2026,6 +2617,119 @@ ${batchText}
     }catch(err){alert("匯入對話失敗："+err.message);setStatus("匯入失敗："+err.message);}
   });
   // 設定檔只包含白名單欄位，API Key 與對話紀錄一律不匯出。
+    // V14.4: Single-file portable backup; API credentials are deliberately excluded.
+    const FULL_FORMAT="groupchat-full-backup", FULL_VERSION=1;
+    function exportableSettings(){
+      const values={};
+      SETTINGS_IDS.forEach(id=>values[id]=$(id).value);
+      return values;
+    }
+    async function fullBackupData(){
+      if(!chatSaveReady||roomChanging||isBusy)throw Error("請等待聊天室載入及目前作業完成");
+      await saveConversation();await chatSavePending;
+      const rooms=await roomsOp("readonly",store=>store.getAll());
+      const ids=[...new Set(rooms.flatMap(r=>(r.transcript||[]).flatMap(t=>t.attachmentIds||[])))];
+      const attachments=[];
+      for(const id of ids){
+        const a=await getAttachment(id);
+        if(!a)throw Error("備份中止：找不到附件 "+id);
+        attachments.push({id:a.id,kind:a.kind,name:a.name,description:a.description||"",text:a.text||"",createdAt:a.createdAt||0,data:a.kind==="image"?await dataUrlFromBlob(a.blob):null});
+      }
+      if(!memoryReady)throw Error("朋友記憶庫尚未載入，為避免遺漏記憶已取消備份");
+      await memoryUpdateQueue.catch(()=>{});
+      return {format:FULL_FORMAT,version:FULL_VERSION,exportedAt:new Date().toISOString(),activeRoomId,
+        rooms,attachments,memories:friendMemories.map(m=>({...m})),
+        settings:exportableSettings(),avatars:{...avatarData},apiUsage:{...apiUsage},
+        note:"不包含 API Key；請在新裝置手動輸入金鑰。"};
+    }
+    $("btnFullExport").addEventListener("click",async()=>{
+      try{
+        setStatus("正在收集所有聊天室、附件、記憶與設定...");
+        const data=await fullBackupData();
+        const blob=new Blob([JSON.stringify(data)],{type:"application/json;charset=utf-8"});
+        downloadFile(`group_chat_full_backup_${new Date().toISOString().slice(0,10)}.json`,blob);
+        setStatus(`完整備份已下載：${data.rooms.length} 間聊天室、${data.attachments.length} 個附件、${data.memories.length} 筆記憶`);
+      }catch(e){setStatus("完整備份失敗："+e.message);alert("完整備份失敗："+e.message);}
+    });
+    function validateFullBackup(data){
+      if(!data||data.format!==FULL_FORMAT||data.version!==FULL_VERSION)throw Error("不是 V14.4 完整備份 JSON");
+      if(!Array.isArray(data.rooms)||!data.rooms.length||data.rooms.length>500)throw Error("聊天室清單不正確");
+      const roomIds=new Set();
+      for(const r of data.rooms){
+        if(typeof r.id!=="string"||!r.id||r.id.length>120||roomIds.has(r.id)||typeof r.name!=="string"||!validateChatSnapshot(r))throw Error("聊天室資料不正確或 ID 重複");
+        roomIds.add(r.id);
+      }
+      if(!roomIds.has(data.activeRoomId))throw Error("找不到備份的目前聊天室");
+      if(!Array.isArray(data.memories)||data.memories.length>600||!data.memories.every(memoryValid))throw Error("朋友記憶格式不正確");
+      if(!Array.isArray(data.attachments)||data.attachments.length>10000)throw Error("附件清單格式不正確");
+      const attachmentIds=new Set();
+      for(const a of data.attachments){
+        if(typeof a.id!=="string"||!a.id||attachmentIds.has(a.id)||!["image","text"].includes(a.kind)||typeof a.name!=="string")throw Error("附件 ID 或類型不正確");
+        if(a.kind==="image"&&!/^data:image\/(jpeg|png|webp);base64,[A-Za-z0-9+/=]+$/.test(a.data||""))throw Error("圖片附件不完整");
+        if(a.kind==="text"&&typeof a.text!=="string")throw Error("文字附件不完整");
+        attachmentIds.add(a.id);
+      }
+      for(const r of data.rooms)for(const t of r.transcript)for(const id of t.attachmentIds||[]){
+        if(!attachmentIds.has(id))throw Error("缺少對話引用的附件："+id);
+      }
+      if(!data.settings||typeof data.settings!=="object"||Array.isArray(data.settings))throw Error("設定資料不正確");
+      for(const [id,value] of Object.entries(data.settings)){
+        if(!SETTINGS_IDS.includes(id)||typeof value!=="string")throw Error("未知或不合法的設定："+id);
+        const el=$(id);if(el.tagName==="SELECT"&&![...el.options].some(o=>o.value===value))throw Error("設定選項不正確："+id);
+      }
+      if(!data.avatars||typeof data.avatars!=="object"||AVATAR_KEYS.some(k=>!isValidAvatar(data.avatars[k]||"")))throw Error("大頭貼格式不正確");
+      if(data.apiUsage!==undefined&&(!data.apiUsage||typeof data.apiUsage!=="object"||Array.isArray(data.apiUsage)))throw Error("API 用量格式不正確");
+    }
+    // Replace all room records in one IndexedDB transaction.
+    function replaceAllRooms(rooms){
+      return new Promise((resolve,reject)=>{
+        const req=indexedDB.open(ROOMS_DB,1);
+        req.onerror=()=>reject(req.error);
+        req.onsuccess=()=>{
+          const db=req.result,tx=db.transaction(ROOMS_STORE,"readwrite"),store=tx.objectStore(ROOMS_STORE);
+          store.clear();for(const room of rooms)store.put(room);
+          tx.oncomplete=()=>{db.close();resolve();};
+          tx.onerror=()=>{db.close();reject(tx.error||Error("聊天室寫入失敗"));};
+          tx.onabort=()=>{db.close();reject(tx.error||Error("聊天室寫入中止"));};
+        };
+      });
+    }
+    $("btnFullImport").addEventListener("click",()=>{$("fileFullImport").value="";$("fileFullImport").click();});
+    $("fileFullImport").addEventListener("change",async e=>{
+      const file=e.target.files?.[0];if(!file)return;
+      try{
+        if(isBusy||roomChanging||!chatSaveReady||!memoryReady)throw Error("請等待目前作業與資料載入完成");
+        if(file.size>250*1024*1024)throw Error("完整備份超過 250 MB，請確認檔案");
+        const data=JSON.parse(await file.text());validateFullBackup(data);
+        const summary=`${data.rooms.length} 間聊天室、${data.attachments.length} 個附件、${data.memories.length} 筆記憶與設定`;
+        if(!confirm(`即將以備份中的 ${summary} 取代目前所有聊天室、朋友記憶與設定。\nAPI Key 不會更動。請先備份目前資料！確定還原？`))return;
+        setBusy(true);setStatus("正在還原完整備份...");
+        // Decode and validate all image payloads before changing stored records.
+        const prepared=[];
+        for(const a of data.attachments){
+          let blob=null;
+          if(a.kind==="image"){
+            blob=await (await fetch(a.data)).blob();
+            if(!blob.type.startsWith("image/"))throw Error("圖片解碼失敗："+a.id);
+          }
+          prepared.push({id:a.id,kind:a.kind,name:a.name,description:a.description||"",text:a.text||"",createdAt:a.createdAt||0,blob});
+        }
+        await chatSavePending;invalidateConversation();
+        // Keep old attachments (unreferenced records) as an extra recovery safety net.
+        for(const a of prepared)await putAttachment(a);
+        await replaceAllRooms(data.rooms);
+        friendMemories=data.memories.map(m=>({...m,sourceTurns:[...m.sourceTurns]}));
+        await persistMemories();
+        for(const [id,value] of Object.entries(data.settings)){$(id).value=value;safeStore("groupchat_v2_"+id,value);}
+        for(const key of AVATAR_KEYS)setAvatar(key,data.avatars[key]||"");
+        clampSettings();applyChatFontSize();[1,2,3,4].forEach(toggleCustomKeyVisibility);
+        apiUsage=data.apiUsage||{};safeStore(usageKey,JSON.stringify(apiUsage));
+        activeRoomId=data.activeRoomId;localStorage.setItem(ACTIVE_ROOM_KEY,activeRoomId);
+        await refreshRoomIndex();applyRoom(roomIndex.find(r=>r.id===activeRoomId));renderRoomList();renderMemoryList();
+        setStatus(`完整還原成功：${summary}。API Key 未變更。`);
+      }catch(err){setStatus("完整還原失敗："+err.message);alert("完整還原失敗："+err.message+"\n若已開始寫入，請重新整理並使用原備份再還原。");}
+      finally{setBusy(false);}
+    });
   const SETTINGS_IDS = CONFIG_IDS.filter(id => !/^(keyGrok|keyDeepseek|keyGemini|customKeyAi[1-4])$/.test(id));
   $("btnExportSettings").addEventListener("click", () => {
     const settings = {};
@@ -2100,8 +2804,9 @@ ${batchText}
         observerNotes = [];
       pendingAttachment=null;showPending();
     humanTurnCount = 0;
-    lastEvalIdx = 0;
-    $("chatStream").innerHTML = "";
+          lastEvalIdx = 0;
+      memoryCursors={ai1:0,ai2:0,ai3:0};roomSummary={text:"",lastIndex:0,updatedAt:null};renderRoomSummary();
+      $("chatStream").innerHTML = "";
     $("observerStream").innerHTML = "";
     $("turnCounter").textContent = "本人發言輪數：0";
     $("noteCounter").textContent = "評價次數：0";
@@ -2130,10 +2835,141 @@ ${batchText}
     $("btnToggleObserver").textContent = "展開 AI-4 面板";
     $("btnToggleObserver").setAttribute("aria-expanded", "false");
   }
+                  $("keyStorageMode").value=localStorage.getItem(KEY_MODE)||"session";
+    $("keyStorageMode").addEventListener("change",()=>{
+      localStorage.setItem(KEY_MODE,secretMode());
+      for(const id of SECRET_IDS)saveSecret(id);
+    });
         loadConfig();
-  initAvatars();
+    if(localStorage.getItem("groupchat_v2_memoryFrequency")===null)$("memoryFrequency").value="5";
+    initAvatars();
   if(location.protocol==="file:")setStatus("提醒：file:// 模式可能無法使用 API 或儲存；建議透過 HTTPS 或 localhost 開啟");
     loadMemories();
+  // V14.6: read-only local cross-room search. No API requests or persistent index.
+  let searchRecords=[],searchMatches=[],searchPage=0,searchTimer=null;
+  const SEARCH_LIMIT=200,SEARCH_PAGE_SIZE=20;
+  const searchTypeChecks=()=>[...document.querySelectorAll("[data-search-type]:checked")].map(el=>el.dataset.searchType);
+  function searchDateValue(value){const n=Date.parse(value||"");return Number.isFinite(n)?n:null;}
+  function searchDateOK(record){
+    const mode=$("searchDate").value;
+    if(mode==="all")return true;
+    const t=searchDateValue(record.timestamp);if(t===null)return false;
+    if(mode==="7"||mode==="30")return t>=Date.now()-Number(mode)*86400000&&t<=Date.now();
+    const from=$("searchFrom").value,to=$("searchTo").value;
+    if(from&&t<new Date(from+"T00:00:00").getTime())return false;
+    if(to&&t>new Date(to+"T23:59:59.999").getTime())return false;
+    return true;
+  }
+  function makeSearchRecords(rooms,attachmentMap){
+    const records=[];
+    for(const room of rooms){
+      const base={roomId:room.id,roomName:room.name};
+      (room.transcript||[]).forEach((msg,index)=>{
+        records.push({...base,type:"chat",speaker:msg.speakerKey,speakerName:msg.speakerName,round:msg.round,timestamp:msg.timestamp||null,text:msg.content||"",index});
+        for(const id of msg.attachmentIds||[]){
+          const att=attachmentMap.get(id);if(!att)continue;
+          records.push({...base,type:"attachment",speaker:msg.speakerKey,speakerName:msg.speakerName,round:msg.round,timestamp:msg.timestamp||null,index,
+            text:[att.name,att.kind==="image"?att.description:att.text].filter(Boolean).join("\n")});
+        }
+      });
+      (room.observerNotes||[]).forEach((note,index)=>records.push({...base,type:"observer",speaker:"observer",speakerName:"AI-4",round:note.afterRound,timestamp:note.timestamp||null,text:note.note||"",index}));
+      const summary=room.roomSummary||{};
+      records.push({...base,type:"summary",speaker:"summary",speakerName:"聊天室摘要／名稱",round:null,timestamp:summary.updatedAt||null,text:[room.name,summary.text||""].join("\n"),index:-1});
+    }
+    return records;
+  }
+  async function openSearch(){
+    if(!chatSaveReady||roomChanging){setStatus("聊天室仍在載入中");return;}
+    await saveConversation();await chatSavePending;
+    const rooms=await roomsOp("readonly",store=>store.getAll());
+    const ids=[...new Set(rooms.flatMap(r=>(r.transcript||[]).flatMap(t=>t.attachmentIds||[])))];
+    const attachments=new Map();
+    for(const id of ids){const att=await getAttachment(id);if(att)attachments.set(id,{name:att.name,kind:att.kind,description:att.description||"",text:att.text||""});}
+    searchRecords=makeSearchRecords(rooms,attachments);
+    const roomSelect=$("searchRoom");roomSelect.replaceChildren(new Option("全部聊天室","all"));
+    rooms.forEach(r=>roomSelect.add(new Option(r.name,r.id)));
+    $("roomsDialog").close();$("searchDialog").showModal();runSearch();$("searchQuery").focus();
+  }
+  function highlightedText(container,text,query){
+    const raw=String(text),found=query?raw.toLocaleLowerCase().indexOf(query.toLocaleLowerCase()):-1;
+    const start=found>220?Math.max(0,found-180):0;
+    const snippet=raw.slice(start,start+1500);
+    if(start)container.append(document.createTextNode("…"));
+    if(!query){container.textContent=snippet;return;}
+    const lower=snippet.toLocaleLowerCase(),q=query.toLocaleLowerCase();let pos=0,i;
+    while((i=lower.indexOf(q,pos))!==-1){
+      container.append(document.createTextNode(snippet.slice(pos,i)));
+      const mark=document.createElement("mark");mark.textContent=snippet.slice(i,i+query.length);container.append(mark);pos=i+query.length;
+    }
+    container.append(document.createTextNode(snippet.slice(pos)));
+    if(raw.length>start+1500)container.append(document.createTextNode("…"));
+  }
+  function renderSearchPage(){
+    const root=$("searchResults");root.replaceChildren();
+    const total=searchMatches.length,pages=Math.max(1,Math.ceil(total/SEARCH_PAGE_SIZE));searchPage=Math.max(0,Math.min(searchPage,pages-1));
+    $("searchPrev").disabled=searchPage===0;$("searchNext").disabled=searchPage>=pages-1;
+    $("searchPageLabel").textContent=total?`${searchPage+1} / ${pages}`:"0 / 0";
+    const query=$("searchQuery").value.trim();
+    for(const hit of searchMatches.slice(searchPage*SEARCH_PAGE_SIZE,(searchPage+1)*SEARCH_PAGE_SIZE)){
+      const card=document.createElement("article");card.className="search-hit";
+      const meta=document.createElement("small");
+      const types={chat:"聊天",observer:"AI-4 評價",summary:"聊天室摘要",attachment:"附件"};
+      meta.textContent=`${hit.roomName} · ${types[hit.type]} · ${hit.speakerName||""}${hit.round!=null?` · 第 ${hit.round} 輪`:""} · ${searchDateValue(hit.timestamp)!==null?formatTimestamp(hit.timestamp):"時間未記錄"}`;
+      const p=document.createElement("p");highlightedText(p,hit.text,query);
+      const btn=document.createElement("button");btn.type="button";btn.textContent="📍 跳到原始對話";
+      btn.addEventListener("click",()=>jumpToSearchHit(hit));
+      card.append(meta,p,btn);root.append(card);
+    }
+  }
+  function runSearch(){
+    const query=$("searchQuery").value.trim().toLocaleLowerCase(),types=searchTypeChecks();
+    searchPage=0;
+    if(!query){searchMatches=[];$("searchStatus").textContent="輸入關鍵字開始搜尋";renderSearchPage();return;}
+    let total=0;searchMatches=[];
+    for(const record of searchRecords){
+      if(!types.includes(record.type))continue;
+      if($("searchRoom").value!=="all"&&record.roomId!==$("searchRoom").value)continue;
+      const speaker=$("searchSpeaker").value;
+      if(speaker!=="all"&&record.speaker!==speaker)continue;
+      if(!searchDateOK(record))continue;
+      if(!record.text.toLocaleLowerCase().includes(query))continue;
+      total++;if(searchMatches.length<SEARCH_LIMIT)searchMatches.push(record);
+    }
+    $("searchStatus").textContent=`找到 ${total} 筆符合條件的結果${total>SEARCH_LIMIT?`，僅顯示前 ${SEARCH_LIMIT} 筆`:""}`;
+    renderSearchPage();
+  }
+  function scheduleSearch(){clearTimeout(searchTimer);searchTimer=setTimeout(runSearch,250);}
+  async function jumpToSearchHit(hit){
+    if(isBusy||roomChanging){$("searchStatus").textContent="AI 正在生成或切換聊天室，請完成後再跳轉";return;}
+    if(hit.roomId!==activeRoomId){
+      await changeRoom(hit.roomId);
+      if(activeRoomId!==hit.roomId){$("searchStatus").textContent="聊天室切換失敗，請重試";return;}
+    }
+    $("searchDialog").close();
+    const stream=hit.type==="observer"?$("observerStream"):$("chatStream");
+    let target;
+    if(hit.type==="observer")target=stream.children[hit.index];
+    else if(hit.type==="summary"){$("roomsDialog").showModal();$("roomSummaryText").scrollIntoView({block:"nearest"});return;}
+    else target=stream.children[hit.index];
+    if(!target)return;
+    if(hit.type==="observer"&&window.matchMedia("(max-width:900px)").matches){
+      $("observerPane").classList.remove("collapsed");document.querySelector("main").classList.remove("observer-collapsed");document.querySelector("main").classList.add("observer-focused");
+      $("btnToggleObserver").textContent="收合 AI-4 面板";
+    }
+    target.scrollIntoView({block:"center",behavior:"smooth"});target.classList.add("search-highlight");
+    setTimeout(()=>target.classList.remove("search-highlight"),3500);
+  }
+  $("roomsSearch").addEventListener("click",()=>openSearch().catch(e=>setStatus("搜尋載入失敗："+e.message)));
+  $("searchClose").addEventListener("click",()=>$("searchDialog").close());
+  $("searchDialog").addEventListener("close",()=>{clearTimeout(searchTimer);searchRecords=[];searchMatches=[];});
+  $("searchQuery").addEventListener("input",scheduleSearch);
+  for(const id of ["searchRoom","searchSpeaker","searchDate","searchFrom","searchTo"]){$(id).addEventListener("change",()=>{
+    if(id==="searchDate")for(const field of ["searchFrom","searchTo"])$(field).disabled=$("searchDate").value!=="custom";
+    scheduleSearch();
+  });}
+  document.querySelectorAll("[data-search-type]").forEach(el=>el.addEventListener("change",scheduleSearch));
+  $("searchPrev").addEventListener("click",()=>{searchPage--;renderSearchPage();});
+  $("searchNext").addEventListener("click",()=>{searchPage++;renderSearchPage();});
   $("btnRooms").addEventListener("click",async()=>{await refreshRoomIndex();renderRoomList();$("roomsDialog").showModal();});
   $("roomsClose").addEventListener("click",()=>$("roomsDialog").close());
   $("roomsAdd").addEventListener("click",()=>addRoom().catch(e=>setStatus("新增聊天室失敗："+e.message)));
