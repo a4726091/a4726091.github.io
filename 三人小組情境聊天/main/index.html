@@ -79,7 +79,7 @@
     #configPanel.hidden { display: none !important; }
   /* 收合設定時只保留兩個面板切換按鈕 */
   header.config-collapsed > h1,
-  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#btnRooms):not(#statusText) { display: none !important; }
+  header.config-collapsed .controls > :not(#btnToggleConfig):not(#btnToggleObserver):not(#btnRooms):not(#btnStop):not(#btnInterject):not(#statusText) { display: none !important; }
   header.config-collapsed #statusText { display: inline-block; order: 3; flex: 1 1 140px; min-width: 0; overflow-wrap: anywhere; }
   header.config-collapsed { padding: 6px 10px; gap: 0; }
   header.config-collapsed .controls { width: 100%; gap: 8px; justify-content: flex-start; }
@@ -286,7 +286,7 @@
       <button id="btnUsage" type="button">📊 API 用量</button>
     <button id="btnToggleConfig" type="button" aria-controls="configPanel" aria-expanded="true">完全收合設定</button>
     <button id="btnStartScene" class="primary">開場：讓 3 位 AI 先聊起來</button>
-    <button id="btnContinueAI">讓 AI 繼續接話一輪</button><button id="btnRetry" type="button">重試未完成回覆</button><button id="btnStop" type="button" class="danger">停止生成</button>
+    <button id="btnContinueAI">讓 AI 繼續接話一輪</button><button id="btnRetry" type="button">重試未完成回覆</button><button id="btnStop" type="button" class="danger">停止生成</button><button id="btnInterject" type="button" title="結束本輪尚未生成的發言，立即交還輸入權">🙋 我要插話</button>
           <button id="btnMemory" type="button">🧠 朋友記憶庫</button>
       <button id="btnEvalNow">立即觸發 AI-4 評價</button>
     <button id="btnImport">匯入 .md 紀錄</button>
@@ -344,9 +344,11 @@
       </div>
           <div class="field">
         <label for="chatMode">群聊接話模式</label>
-        <select id="chatMode"><option value="fixed">固定三人（每輪三位都回答）</option><option value="natural" selected>自然接話（每輪 1～3 位）</option></select>
+        <select id="chatMode"><option value="fixed">固定三人（每輪三位都回答）</option><option value="natural" selected>V14 自然接話（每輪 1～3 位）</option><option value="autonomous">V15 自然自主（AI 決策）</option><option value="active">V15.1 活躍群聊（最多 5 則）</option></select>
         <small style="color:var(--muted)">自然模式依近期發言分配人選，避免每次三人重複認同；選定名單會隨未完成回合保存，重試不重新抽選。開場仍由三人發言。</small>
       </div>
+        <div class="row-inline"><div class="field"><label for="decisionActor">V15 發言決策模型</label><select id="decisionActor"><option value="4" selected>AI-4（預設）</option><option value="1">AI-1 模型</option><option value="2">AI-2 模型</option><option value="3">AI-3 模型</option></select></div></div>
+        <small style="color:var(--muted)">明確指定單一朋友時不呼叫決策 API；AI 決策失敗會回退 V14 自然接話。每輪最多三位朋友各發言一次。</small>
         <div class="field"><label for="recallMode">🧠 跨聊天室關聯回憶</label>
           <select id="recallMode"><option value="off">關閉</option><option value="natural" selected>自然（預設）</option><option value="active">積極</option></select>
           <small>只檢索其他聊天室的歷史對話，不修改朋友記憶庫；搜尋本身不呼叫 API，但會增加少量聊天輸入 Token。</small></div>
@@ -576,7 +578,8 @@
         <div id="recallList" class="recall-list">送出訊息後，會顯示提供給 AI 的跨聊天室歷史線索。</div>
         <small>顯示的是提供給 AI 的參考資料，不代表 AI 一定引用；原始對話僅作歷史背景。</small>
       </details>
-      <div id="chatStream" class="stream"></div>
+        <details id="decisionPanel" class="recall-panel"><summary>📊 本輪群聊診斷</summary><div id="decisionDetails" style="white-space:pre-wrap;line-height:1.6">尚未產生決策</div></details>
+        <div id="chatStream" class="stream"></div>
   </div>
 
   <div class="pane" id="observerPane">
@@ -712,6 +715,7 @@
   let isBusy = false;
   let conversationEpoch = 0;
   const activeRequests = new Set();
+  const requestAbortReasons=new WeakMap();
   let unfinishedTurn = null;
   const newCycleId=()=>"cycle_"+Date.now()+"_"+Math.random().toString(36).slice(2);
   function ensureCurrentRoom(epoch,room){ensureEpoch(epoch);if(room!==activeRoomId||roomChanging)throw new DOMException("聊天室已切換","AbortError");}
@@ -741,14 +745,133 @@
     // Directed friends always speak first; other friends may naturally join.
     return [...directed,...ranked.filter(k=>!directed.includes(k))].slice(0,count);
   }
-  function makeCycle(type="reply") {return {cycleId:newCycleId(),round:humanTurnCount,type,speakers:chooseCycleSpeakers(type),completed:[],stage:"chat"};}
+  function makeCycle(type="reply") {
+    const speakers=chooseCycleSpeakers(type);
+    return {cycleId:newCycleId(),round:humanTurnCount,type,speakers,completed:[],stage:"chat",
+      steps:null,decision:null};
+  }
+  const friendKeys=["ai1","ai2","ai3"];
+  const STEP_INTENTS=new Set(["reply","react","add_detail","ask","share"]);
+  function stepFrom(key,index,target="human",intent="reply"){
+    return {stepId:"step_"+(index+1),speaker:key,target,intent,done:false};
+  }
+  function fallbackDecision(cycle,reason="V14 規則"){
+    const mode=$("chatMode").value;$("chatMode").value="natural";
+    let speakers;try{speakers=chooseCycleSpeakers(cycle.type);}finally{$("chatMode").value=mode;}
+    cycle.speakers=speakers;
+    cycle.steps=speakers.map((key,i)=>stepFrom(key,i,i?speakers[i-1]:"human"));
+    cycle.decision={source:"fallback",reason,model:"",elapsedMs:0,apiCalls:0};
+  }
+  function explicitSingleAddressee(text){
+    const named=addressedFriends(text);
+    if(named.length!==1)return null;
+    const otherNames=friendKeys.filter(k=>k!==named[0]).flatMap(k=>{
+      const n=$("nameAi"+k.slice(-1)).value.trim();return [n,n.match(/（([^）]+)）/)?.[1]].filter(Boolean);
+    });
+    if(otherNames.some(n=>text.includes(n)))return null;
+    if(/你們|大家|三位|三個|各自|都來|一起回答/.test(text))return null;
+    if(/只(?:問|要|讓|請)|單獨|只有|妳覺得|你覺得|妳認為|你認為|請妳|請你|回答/.test(text))return named[0];
+    return null;
+  }
+  function parseDecisionSteps(raw){
+    const obj=parseMemoryJSON(raw);
+    if(!obj||!Array.isArray(obj.steps)||obj.steps.length<1||obj.steps.length>3)throw Error("決策步驟數量無效");
+    const seen=new Set();
+    return obj.steps.map((v,i)=>{
+      if(!v||!friendKeys.includes(v.speaker)||seen.has(v.speaker))throw Error("決策發言者無效或重複");
+      seen.add(v.speaker);
+      const target=String(v.target||"human");
+      if(target!=="human"&&!friendKeys.includes(target))throw Error("決策回應對象無效");
+      if(target===v.speaker)throw Error("不可回應自己");
+      const intent=STEP_INTENTS.has(v.intent)?v.intent:"reply";
+      return stepFrom(v.speaker,i,target,intent);
+    });
+  }
+  async function prepareV15Decision(cycle,epoch,room){
+    if(cycle.steps?.length)return;
+    if(!["autonomous","active"].includes($("chatMode").value)||cycle.type==="opening"){
+      cycle.steps=cycle.speakers.map((key,i)=>stepFrom(key,i));
+      cycle.decision={source:"V14",reason:"沿用既有模式",apiCalls:0,elapsedMs:0};return;
+    }
+    const latest=[...transcript].reverse().find(t=>t.speakerKey==="human");
+    const direct=cycle.type==="reply"?explicitSingleAddressee(latest?.content||""):null;
+    if(direct){cycle.speakers=[direct];cycle.steps=[stepFrom(direct,0)];
+      cycle.decision={source:"rule",reason:"明確單人提問",apiCalls:0,elapsedMs:0};return;}
+    const cfg=getActorConfig(Number($("decisionActor").value));
+    const start=performance.now();
+    try{
+      const recent=transcript.slice(-12).map(t=>({speaker:t.speakerKey,text:String(t.content).slice(0,350)}));
+      const names=Object.fromEntries(friendKeys.map(k=>[k,$("nameAi"+k.slice(-1)).value]));
+      const prompt=`你只負責群聊發言排程，不扮演任何朋友、不評價使用者、不改寫人物個性。根據最近對話決定本輪 1～3 位朋友各說一次的順序、主要回應對象與簡短意圖。對話可能需要只讓一人回答，別強迫三人發言。target 可為 human、ai1、ai2、ai3；intent 僅 reply/react/add_detail/ask/share。不得讓朋友回應自己。只輸出 JSON：{"steps":[{"speaker":"ai1","target":"human","intent":"reply"}]}。不要額外文字。
+角色：${JSON.stringify(names)}
+最近對話：${JSON.stringify(recent).slice(0,8000)}`;
+      const response=await callActorLLM(cfg,[{role:"user",content:prompt}],0.2,{purpose:"decision",timeout:25000,systemPrompt:"你是獨立的群聊排程器。只輸出有效 JSON。不得引用評價紀錄、修改人格或長期記憶。"});
+      ensureCurrentRoom(epoch,room);
+      cycle.steps=parseDecisionSteps(response);cycle.speakers=cycle.steps.map(x=>x.speaker);
+      cycle.decision={source:"AI",reason:"自主排程",model:cfg.providerLabel+" / "+cfg.model,elapsedMs:Math.round(performance.now()-start),apiCalls:1};
+    }catch(e){if(e.name==="AbortError")throw e;ensureCurrentRoom(epoch,room);fallbackDecision(cycle,e.message.slice(0,120));
+      cycle.decision.elapsedMs=Math.round(performance.now()-start);cycle.decision.apiCalls=1;}
+  }
+  // V15.1: deterministic continuation, bounded and persisted in the cycle.
+  function wantsHumanAnswer(text){
+    const human=getHumanName().trim();
+    const t=String(text||"").slice(-260);
+    return /[？?]/.test(t) && (human && t.includes(human) || /(?:你|妳|您)(?:覺得|認為|想|要|會|有|呢|嗎|怎麼|如何|是不是|能不能|可不可以)/.test(t));
+  }
+  function friendAliases(key){
+    const full=$("nameAi"+key.slice(-1)).value.trim();
+    const nickname=full.match(/[（(]([^（）()]{1,16})[）)]/)?.[1]?.trim();
+    return [...new Set([full,nickname].filter(Boolean))];
+  }
+  function activeDiagnostic(cycle,reason,signals=[],next=null){
+    cycle.followupDiagnostic={reason,signals,next,checkedAt:nowTimestamp()};
+  }
+  function planActiveFollowup(cycle,last){
+    const produced=transcript.filter(t=>t.cycleId===cycle.cycleId&&friendKeys.includes(t.speakerKey));
+    const counts=Object.fromEntries(friendKeys.map(k=>[k,produced.filter(t=>t.speakerKey===k).length]));
+    if(cycle.handoff){activeDiagnostic(cycle,"已交還使用者發言權");return null;}
+    if(cycle.steps.length>=5){activeDiagnostic(cycle,"已達每輪 5 則上限");return null;}
+    if(produced.length<cycle.initialStepCount){activeDiagnostic(cycle,"原定發言尚未完成");return null;}
+    if(wantsHumanAnswer(last.content)){cycle.handoff="等待使用者回答";activeDiagnostic(cycle,"朋友正在詢問使用者");return null;}
+    if(cycle.steps.length-cycle.initialStepCount>=2){activeDiagnostic(cycle,"已達最多 2 則額外接話");return null;}
+    const text=String(last.content||"");
+    const named=friendKeys.filter(k=>k!==last.speakerKey&&friendAliases(k).some(alias=>text.includes(alias)));
+    const groupQuestion=/[？?]/.test(text)&&/大家|你們|妳們|有人|誰|怎麼看|覺得呢/.test(text);
+    const disagreement=/(可是|但我|不過|反而|才不是|不一定|我不同意|沒那麼|哪有|講得好像|我覺得)/.test(text);
+    // A contrast only counts as a follow-up when it addresses another speaker's recent viewpoint.
+    const previous=produced.at(-2);
+    const conversationalContrast=disagreement&&!!previous&&previous.speakerKey!==last.speakerKey&&
+      (named.includes(previous.speakerKey)||/(可是|但我|不過|反而|才不是|我不同意|哪有|講得好像)/.test(text));
+    const signals=[...(named.length?["點名："+named.map(k=>friendAliases(k).at(-1)).join("、")]:[]),...(groupQuestion?["群體提問"]:[]),...(conversationalContrast?["承接不同觀點"]:[])];
+    if(!signals.length){activeDiagnostic(cycle,"沒有足夠的延續訊號");return null;}
+    const preferred=named.length?named:conversationalContrast?[previous.speakerKey]:friendKeys.filter(k=>k!==last.speakerKey);
+    const candidates=preferred.filter(k=>k!==last.speakerKey&&counts[k]<2);
+    candidates.sort((x,y)=>counts[x]-counts[y]||friendKeys.indexOf(x)-friendKeys.indexOf(y));
+    if(!candidates.length){activeDiagnostic(cycle,"被邀請者已達每人 2 次上限",signals);return null;}
+    const next=candidates[0];activeDiagnostic(cycle,"符合額外接話條件",signals,next);
+    return stepFrom(next,cycle.steps.length,last.speakerKey,"react");
+  }
+  function renderDecision(cycle){
+    const d=cycle?.decision;if(!d)return;
+    const names=k=>k==="human"?getHumanName():$("nameAi"+k.slice(-1)).value;
+    $("decisionDetails").textContent=`模式：${$("chatMode").selectedOptions[0].text}
+來源：${d.source}${d.model?" / "+d.model:""}
+原因：${d.reason||""}
+發言安排：${(cycle.steps||[]).map(x=>names(x.speaker)+" → "+names(x.target)+"（"+x.intent+"）"+(x.done?" ✓":"")).join("；")||"無"}
+決策 API：${d.apiCalls||0} 次｜耗時：${d.elapsedMs||0} ms
+  回合：${cycle.cycleId}
+  額外接話：${cycle.followupDiagnostic?.reason||"尚未檢查"}
+  訊號：${(cycle.followupDiagnostic?.signals||[]).join("、")||"無"}
+  下一位：${cycle.followupDiagnostic?.next?names(cycle.followupDiagnostic.next):"無"}
+  交棒：${cycle.handoff||"未觸發"}`;
+  }
   function invalidateConversation() {
     recallHits=[];recallCooldowns={};recallIndex=null;renderRecallPanel();
     conversationEpoch++;
     memoryEpoch++;
     lastAutoMemoryTurn = -1;
     unfinishedTurn = null;
-    for (const controller of activeRequests) controller.abort();
+    for (const controller of activeRequests){requestAbortReasons.set(controller,"cancel");controller.abort();}
     activeRequests.clear();
   }
   function ensureEpoch(epoch) {if(epoch!==conversationEpoch)throw new DOMException("對話已重置或匯入，舊請求已取消", "AbortError");}
@@ -796,8 +919,8 @@
   function chatSnapshot() {
     return {
       version: 1, savedAt: Date.now(),
-      transcript: transcript.map(t => ({...t})),
-      observerNotes: observerNotes.map(n => ({...n})),
+      transcript: structuredClone(transcript),
+      observerNotes: structuredClone(observerNotes),
       humanTurnCount, lastEvalIdx
     };
   }
@@ -841,9 +964,52 @@
       };
     });
   }
+  // V15.2: room-scoped, deterministic short-term interaction cues, not long-term memories.
+  let shortInteractionState={version:1,topic:"",actors:{},updatedRound:0};
+  function emptyShortState(){return {version:1,topic:"",actors:{},updatedRound:0};}
+  function validShortState(x){return !!(x&&x.version===1&&typeof x.topic==="string"&&x.actors&&typeof x.actors==="object");}
+  function deriveShortState(items){
+    const state=emptyShortState();
+    const humans=items.filter(t=>t.speakerKey==="human");
+    const latest=humans.at(-1);
+    if(!latest)return state;
+    const currentRound=Number(latest.round)||0;
+    state.updatedRound=currentRound;
+    // Only the last three human turns are relevant; no permanent mood attribution.
+    const recentHuman=humans.filter(t=>currentRound-(Number(t.round)||0)<=2);
+    const topicSource=recentHuman.at(-1)?.content||"";
+    state.topic=topicSource.replace(/\s+/g," ").slice(0,110);
+    const recent=items.filter(t=>currentRound-(Number(t.round)||0)<=2);
+    for(const key of ["ai1","ai2","ai3"]){
+      const mine=recent.filter(t=>t.speakerKey===key);
+      if(!mine.length)continue;
+      const last=mine.at(-1),text=(last.content||"").replace(/\s+/g," ");
+      const question=/[?？]|(?:覺得|怎麼看|要不要|好嗎|如何|是不是)/.test(text.slice(-130));
+      const tone=/(哈哈|😂|🤣|😆|開玩笑)/.test(text)?"輕鬆玩笑":/(擔心|可是|不過|猶豫|怕)/.test(text)?"審慎討論":"一般交流";
+      state.actors[key]={round:Number(last.round)||0,stance:text.slice(0,180),openQuestion:question?text.slice(-120):"",tone};
+    }
+    return state;
+  }
+  function refreshShortState(){shortInteractionState=deriveShortState(transcript);renderShortState();}
+  function shortStateHint(actorKey){
+    if(!["autonomous","active"].includes($("chatMode")?.value))return "";
+    const s=shortInteractionState,a=s.actors[actorKey];
+    if(!s.topic||!a)return "";
+    return `【短期互動參考（僅此聊天室最近三輪，非永久記憶）】\n最近使用者話題：${s.topic}\n你先前的說法：${a.stance}\n當時語氣：${a.tone}\n${a.openQuestion?"先前可能尚待回應的提問："+a.openQuestion+"\n":""}只在相關時自然承接，可改變立場；不要照抄、重複發言，也不要把推測當事實。\n`;
+  }
+  function renderShortState(){
+    const el=$("shortStateDetails");if(!el)return;
+    const s=shortInteractionState;
+    const rows=[s.topic?"目前話題："+s.topic:"尚無近期互動狀態"];
+    for(const key of ["ai1","ai2","ai3"]){const a=s.actors[key];if(!a)continue;
+      rows.push(`${$("nameAi"+key.slice(-1))?.value||key}｜${a.tone}｜${a.stance.slice(0,100)}${a.openQuestion?"｜待接話："+a.openQuestion.slice(0,65):""}`);
+    }
+    el.textContent=rows.join("\n");
+  }
   function roomSnapshot(id=activeRoomId){
+    refreshShortState();
     return {...chatSnapshot(),id,name:roomIndex.find(r=>r.id===id)?.name||"聊天室",scene:$("sceneContext").value,opening:$("openingTopics").value,
-      lastAutoMemoryTurn,unfinishedTurn,memoryCursors:{...memoryCursors},roomSummary:{...roomSummary},recallHits:structuredClone(recallHits),recallCooldowns:{...recallCooldowns},
+      lastAutoMemoryTurn,shortInteractionState:structuredClone(shortInteractionState),unfinishedTurn:unfinishedTurn?structuredClone(unfinishedTurn):null,memoryCursors:{...memoryCursors},roomSummary:structuredClone(roomSummary),recallHits:structuredClone(recallHits),recallCooldowns:{...recallCooldowns},
         parentRoomId:roomIndex.find(r=>r.id===id)?.parentRoomId||null,branchMessageId:roomIndex.find(r=>r.id===id)?.branchMessageId||null,branchMessageIndex:roomIndex.find(r=>r.id===id)?.branchMessageIndex??null,branchCreatedAt:roomIndex.find(r=>r.id===id)?.branchCreatedAt||null,branchMemoryWrite,
         pinned:!!roomIndex.find(r=>r.id===id)?.pinned,archived:!!roomIndex.find(r=>r.id===id)?.archived,updatedAt:Date.now()};
   }
@@ -881,7 +1047,10 @@
   }
   async function refreshRoomIndex(){roomIndex=await roomsOp("readonly",store=>store.getAll());roomIndex.sort((a,b)=>(b.updatedAt||0)-(a.updatedAt||0));}
   function applyRoom(room){
+    shortInteractionState=validShortState(room.shortInteractionState)?structuredClone(room.shortInteractionState):emptyShortState();
+    // Rebuild from this room only; never inherit another room's recent interaction.
     transcript=room.transcript||[];observerNotes=room.observerNotes||[];
+    refreshShortState();
     humanTurnCount=room.humanTurnCount||0;lastEvalIdx=room.lastEvalIdx||0;
     lastAutoMemoryTurn=room.lastAutoMemoryTurn??-1;
     memoryCursors={ai1:0,ai2:0,ai3:0,...room.memoryCursors};
@@ -892,7 +1061,8 @@
     renderRoomSummary();
           branchMemoryWrite=!!room.branchMemoryWrite;
       $("branchMemorySettings").hidden=!room.parentRoomId;$("branchMemoryWrite").checked=branchMemoryWrite;
-      unfinishedTurn=room.unfinishedTurn||null;
+        unfinishedTurn=room.unfinishedTurn||null;
+        if(unfinishedTurn?.steps?.length)renderDecision(unfinishedTurn);else $("decisionDetails").textContent="本聊天室尚未產生決策";
     if(unfinishedTurn&&!unfinishedTurn.cycleId){
       const cycle=makeCycle("reply");cycle.round=unfinishedTurn.round;
       cycle.completed=transcript.filter(t=>t.round===cycle.round&&/^ai[123]$/.test(t.speakerKey)).map(t=>t.speakerKey);
@@ -1026,7 +1196,7 @@
       const room={id,name,version:1,transcript:messages,observerNotes:notes,humanTurnCount:turn,
         lastEvalIdx:notes.length?index+1:0,scene:parent.scene,opening:parent.opening,
         lastAutoMemoryTurn:turn,memoryCursors:{ai1:messages.length,ai2:messages.length,ai3:messages.length},
-        roomSummary:{text:"",lastIndex:0,updatedAt:null},unfinishedTurn:null,
+        roomSummary:{text:"",lastIndex:0,updatedAt:null},shortInteractionState:deriveShortState(messages),unfinishedTurn:null,
         parentRoomId:roomId,branchMessageIndex:index,branchMessageId:last.messageId||`${roomId}:${index}`,
         branchCreatedAt:nowTimestamp(),branchMemoryWrite:false,updatedAt:Date.now()};
       await roomsOp("readwrite",store=>store.put(room));
@@ -1045,7 +1215,7 @@
     const name=prompt("新聊天室名稱","新話題")?.trim();if(!name)return;
     const id="room_"+Date.now()+"_"+Math.random().toString(36).slice(2,8);
     const room={id,name:name.slice(0,80),version:1,transcript:[],observerNotes:[],humanTurnCount:0,lastEvalIdx:0,
-      scene:$("sceneContext").value,opening:$("openingTopics").value,lastAutoMemoryTurn:-1,unfinishedTurn:null,branchMemoryWrite:false,updatedAt:Date.now()};
+      scene:$("sceneContext").value,opening:$("openingTopics").value,lastAutoMemoryTurn:-1,shortInteractionState:emptyShortState(),unfinishedTurn:null,branchMemoryWrite:false,updatedAt:Date.now()};
     await roomsOp("readwrite",store=>store.put(room));await refreshRoomIndex();await changeRoom(id);$("roomsDialog").close();
   }
   function validateChatSnapshot(data) {
@@ -1198,7 +1368,7 @@
     a.description=result;await putAttachment(a);return result;
   }
   const CONFIG_IDS = [
-    "keyGrok", "keyDeepseek", "keyGemini", "keyOpenai", "sceneContext", "humanName", "humanProfile", "openingTopics", "chatMode", "recallMode", "recallMax", "recallCooldown", "memoryFrequency", "visionActor", "visionAi1", "visionAi2", "visionAi3", "chatFontSize", "evalEvery", "recentWindow",
+    "keyGrok", "keyDeepseek", "keyGemini", "keyOpenai", "sceneContext", "humanName", "humanProfile", "openingTopics", "chatMode", "decisionActor", "recallMode", "recallMax", "recallCooldown", "memoryFrequency", "visionActor", "visionAi1", "visionAi2", "visionAi3", "chatFontSize", "evalEvery", "recentWindow",
     "nameAi1", "providerAi1", "modelAi1", "urlAi1", "customKeyAi1", "promptAi1",
     "nameAi2", "providerAi2", "modelAi2", "urlAi2", "customKeyAi2", "promptAi2",
     "nameAi3", "providerAi3", "modelAi3", "urlAi3", "customKeyAi3", "promptAi3",
@@ -1332,6 +1502,17 @@
     el.add(new Option("✎ 自訂模型名稱…","__manual__"));
     el.value=selected||unique[0]||"__manual__";
   }
+  function validModelId(value){return typeof value==="string" && value.length>=1 && value.length<=160 && /^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(value) && value!=="__manual__";}
+  function applyImportedSetting(id,value){
+    if(/^modelAi[1-4]$/.test(id))setModelOptions(Number(id.slice(-1)),[],value);
+    else $(id).value=value;
+    safeStore("groupchat_v2_"+id,value);
+  }
+  function settingValueAllowed(id,value){
+    if(/^modelAi[1-4]$/.test(id))return validModelId(value);
+    const el=$(id);
+    return el.tagName!=="SELECT" || [...el.options].some(o=>o.value===value);
+  }
   function modelCatalogAccept(id,provider){
     if(provider==="deepseek")return true;
     if(provider==="gemini")return /^gemini-/i.test(id) && !/embedding|imagen|veo|tts|aqa/i.test(id);
@@ -1393,7 +1574,10 @@
         }
       }else{
         const saved=localStorage.getItem(key);
-        if(saved!==null)$(id).value=saved;
+        if(saved!==null){
+          if(/^modelAi[1-4]$/.test(id))setModelOptions(Number(id.slice(-1)),[],saved);
+          else $(id).value=saved;
+        }
       }
       const evt = $(id).tagName === "SELECT" ? "change" : "input";
       $(id).addEventListener(evt, () => {
@@ -1563,14 +1747,18 @@
     if(!cfg.apiKey)throw new Error(`請先填入「${cfg.name}」的 API Key`);
     if(!cfg.url)throw new Error(`請先填入「${cfg.name}」的 Endpoint URL`);
     const controller=new AbortController();activeRequests.add(controller);
-    const timeout=setTimeout(()=>controller.abort(),options.timeout||60000);
+    const timeoutMs=options.timeout||60000;
+    const timeout=setTimeout(()=>{requestAbortReasons.set(controller,"timeout");controller.abort();},timeoutMs);
     const system=options.systemPrompt===undefined?cfg.sys:options.systemPrompt;
     try{
       let res;
               try{res=await fetch(cfg.url,{method:"POST",redirect:"error",signal:controller.signal,
         headers:{"Content-Type":"application/json","Authorization":`Bearer ${cfg.apiKey}`},
         body:JSON.stringify(buildChatRequestBody(cfg,messages,system,temperature))});}
-      catch(e){if(controller.signal.aborted)throw new Error("請求已取消或超過 60 秒，請重試未完成回覆");throw new Error("網路連線失敗，請確認網路、API Endpoint 與 CORS 設定："+e.message);}
+      catch(e){if(controller.signal.aborted){
+          if(requestAbortReasons.get(controller)==="timeout")throw new Error(`API 請求超時（${Math.round(timeoutMs/1000)} 秒），可重試未完成回覆`);
+          throw new DOMException("使用者取消、聊天室切換或對話重置，已停止請求","AbortError");
+        }throw new Error("網路連線失敗，請確認網路、API Endpoint 與 CORS 設定："+e.message);}
       if(!res.ok){const detail=(await res.text()).slice(0,350);throw new Error(`${cfg.name} API 錯誤 ${res.status}：${detail}`);}
       const data=await res.json();recordUsage(cfg,data,options.purpose||"chat");const msg=data?.choices?.[0]?.message;
       const content=typeof msg?.content==="string"?msg.content.trim():Array.isArray(msg?.content)?msg.content.filter(x=>x.type==="text").map(x=>x.text||"").join("\n").trim():"";
@@ -2011,8 +2199,15 @@
     return rooms;
   }
   function recallAllowedSource(source,target){
-    if(source.id===target.id||source.parentRoomId)return false; // no alternate branch timeline leakage
-    if(target.parentRoomId && source.id===target.parentRoomId)return false; // parent is copied up to fork; later parent is unsafe
+    if(source.id===target.id || source.parentRoomId)return false; // exclude all branch sources
+    // Exclude every ancestor, not only the direct parent; ancestor history can continue past the fork.
+    const byId=new Map((recallIndex||[]).map(r=>[r.id,r]));
+    const visited=new Set([target.id]);
+    let parentId=target.parentRoomId;
+    while(parentId && !visited.has(parentId)){
+      if(source.id===parentId)return false;
+      visited.add(parentId);parentId=byId.get(parentId)?.parentRoomId;
+    }
     return true;
   }
   async function prepareCrossRoomRecall(round,epoch,roomId){
@@ -2092,6 +2287,7 @@
     }
   }
   function buildGroupMessagesForActor(actorKey, actorName, instructionPrompt) {
+    refreshShortState();
     const win = parseInt($("recentWindow").value, 10) || 14;
     const sliced = transcript.slice(-win);
           const scene = $("sceneContext").value.trim();
@@ -2114,7 +2310,7 @@
       }
     });
 
-          msgs.push({ role: "user", content: instructionPrompt + `\n提醒：與使用者說話時請稱呼「${humanName}」，不要稱呼「本人」。` });
+          msgs.push({ role: "user", content: shortStateHint(actorKey) + instructionPrompt + `\n提醒：與使用者說話時請稱呼「${humanName}」，不要稱呼「本人」。` });
           return msgs;
   }
   // V12.1: Attachments stay beside their original transcript entry.
@@ -2199,8 +2395,13 @@
     const humanName=getHumanName(),openingTopics=$("openingTopics").value.trim();
     const groupRule="群聊共同規則：先理解最近對話正在討論的具體內容與前一位朋友的發言；不要重述別人已說過的觀點，也不要每輪都認同、總結或反覆提舊抱怨。保留自己的人設與獨特看法，可以不同意、提出新細節、自然轉向相關話題；不必每次提問或分享自身經驗。避免套話，像朋友自然聊天。";
     if(forceNewCycle||!unfinishedTurn)unfinishedTurn=makeCycle(isOpening?"opening":forceNewCycle?"continue":"reply");
-    const cycle=unfinishedTurn;
-    await saveConversation();
+      const cycle=unfinishedTurn;
+      if(!cycle.mode)cycle.mode=$("chatMode").value;
+      await prepareV15Decision(cycle,epoch,room);
+      ensureCurrentRoom(epoch,room);
+      if(!cycle.initialStepCount)cycle.initialStepCount=cycle.steps.length;
+      renderDecision(cycle);
+      await saveConversation();
     
       // Keep retrieval stable for retries; never reselect a different past for the same cycle.
       if(!cycle.recallPrepared){
@@ -2212,13 +2413,15 @@
         }else{recallHits=[];renderRecallPanel();}
         ensureCurrentRoom(epoch,room);cycle.recallPrepared=true;await saveConversation();
       }
-      for(const key of cycle.speakers){
+      for(let stepIndex=0;stepIndex<cycle.steps.length;stepIndex++){
+      const step=cycle.steps[stepIndex];
+      const key=step.speaker;
       ensureCurrentRoom(epoch,room);
-      if(cycle.completed.includes(key)||transcript.some(t=>t.cycleId===cycle.cycleId&&t.speakerKey===key))continue;
+              if(step.done||transcript.some(t=>t.cycleId===cycle.cycleId&&t.stepId===step.stepId)){step.done=true;continue;}
       const i=Number(key.slice(-1)),cfg=getActorConfig(i);
       setStatus(`${cfg.name} 正在發言...`);
-      const position=cycle.speakers.indexOf(key);
-      const preceding=cycle.speakers.slice(0,position).map(k=>transcript.findLast(t=>t.cycleId===cycle.cycleId&&t.speakerKey===k)).filter(Boolean);
+      const position=cycle.steps.indexOf(step);
+      const preceding=cycle.steps.slice(0,position).map(x=>transcript.findLast(t=>t.cycleId===cycle.cycleId&&t.stepId===x.stepId)).filter(Boolean);
       const prior=preceding.length?`本輪前面朋友已說：${preceding.map(t=>`${t.speakerName}：${t.content}`).join("；").slice(-1000)}。請不要換句話重複。`:"";
       const openingHint=cycle.type==="opening"?`請從以下方向自然開場：${openingTopics||"生活近況"}。`:"";
       const latestHuman=[...transcript].reverse().find(t=>t.speakerKey==="human");
@@ -2230,19 +2433,32 @@
           ? "這輪主要是對其他朋友說話；若你也發言，請簡短承接或自然起鬨，不要代替被點名者回答。" : "";
       const focusHint=cycle.type==="reply" && focus
         ? `【本輪最優先的焦點】${focus.slice(0,450)}。先回答這則訊息實際詢問或分享的內容，過去的話題只用於理解背景；除非對方主動轉回，勿重炒幾輪前的細節。` : "";
-      const hint=`${groupRule} ${openingHint} ${prior} ${focusHint} ${directedHint} 請承接${humanName}與大家剛才的具體話題，提供值得說的新內容；若只是簡短認同，回一句即可。以自然口吻說 1～3 句。`;
+              const targetName=step.target==="human"?humanName:$("nameAi"+step.target.slice(-1)).value.trim();
+        const stepHint=["autonomous","active"].includes($("chatMode").value)?`本次主要回應對象是「${targetName}」，意圖標籤為 ${step.intent}。這只是接話方向，不強迫指定語氣、情緒或立場；依實際對話自然發言。`:"";
+        const hint=`${groupRule} ${openingHint} ${prior} ${focusHint} ${directedHint} ${stepHint} 請承接${humanName}與大家剛才的具體話題，提供值得說的新內容；若只是簡短認同，回一句即可。以自然口吻說 1～3 句。`;
       const msgs=await buildMultimodalMessages(key,cfg.name,hint);
       ensureCurrentRoom(epoch,room);
       const reply=await callActorLLM(cfg,msgs,0.85);
       ensureCurrentRoom(epoch,room);
-      const entry={round:cycle.round,cycleId:cycle.cycleId,speakerKey:key,speakerName:cfg.name,content:reply,timestamp:nowTimestamp()};
-      transcript.push(entry);cycle.completed.push(key);
+              const entry={round:cycle.round,cycleId:cycle.cycleId,stepId:step.stepId,target:step.target,intent:step.intent,speakerKey:key,speakerName:cfg.name,content:reply,timestamp:nowTimestamp()};
+              transcript.push(entry);cycle.completed.push(key);step.done=true;renderDecision(cycle);
       appendMessage("chatStream",key,`${cfg.name} · ${cfg.providerLabel} (${cfg.model})`,reply,null,entry.timestamp);
       await saveConversation();
+      // Hand control back immediately when a friend directly asks the human.
+      if(cycle.mode==="active" && wantsHumanAnswer(entry.content)){
+        cycle.handoff="等待使用者回答";
+        for(const remaining of cycle.steps.slice(stepIndex+1))remaining.done=true;
+        renderDecision(cycle);await saveConversation();break;
+      }
+      // Active mode appends at most two extra steps, without another planner API call.
+      if(cycle.mode==="active" && cycle.type!=="opening"){
+        const extra=planActiveFollowup(cycle,entry);
+        if(extra){cycle.steps.push(extra);cycle.speakers.push(extra.speaker);renderDecision(cycle);await saveConversation();}
+      }
     }
     ensureCurrentRoom(epoch,room);
-    unfinishedTurn=null;
-    await saveConversation();
+          renderDecision(cycle);unfinishedTurn=null;
+      await saveConversation();
     if(humanTurnCount>0)scheduleMemoryReview(transcript.slice(-12));
     if(transcript.length-(roomSummary.lastIndex||0)>=30)updateRoomSummary().catch(e=>console.warn("摘要更新失敗",e));
   }
@@ -2259,9 +2475,17 @@
     await runThreeAIsTurn(unfinishedTurn.type==="opening");
   }
   $("btnStop").addEventListener("click",()=>{
-    for(const c of activeRequests)c.abort();activeRequests.clear();
+    for(const c of activeRequests){requestAbortReasons.set(c,"cancel");c.abort();}activeRequests.clear();
     conversationEpoch++;memoryEpoch++;
     setBusy(false);saveConversation();setStatus("已停止生成；可按重試補完未完成回覆");
+  });
+  $("btnInterject").addEventListener("click",async()=>{
+    for(const c of activeRequests){requestAbortReasons.set(c,"cancel");c.abort();}activeRequests.clear();
+    conversationEpoch++;memoryEpoch++;
+    if(unfinishedTurn){unfinishedTurn.handoff="使用者插話";unfinishedTurn=null;}
+    setBusy(false);await saveConversation();
+    setStatus("已結束本輪剩餘發言，現在可以直接輸入訊息");
+    $("humanReplyInput").focus();
   });
   $("btnRetry").addEventListener("click",async()=>{
     if(isBusy)return;setBusy(true);const epoch=conversationEpoch;
@@ -2474,6 +2698,15 @@ ${batchText}
     return null;
   }
 
+  function resetImportedRoomContext(){
+    shortInteractionState=emptyShortState();
+    roomSummary={text:"",lastIndex:0,updatedAt:null};
+    memoryCursors={ai1:0,ai2:0,ai3:0};
+    lastAutoMemoryTurn=-1;
+    unfinishedTurn=null;
+    recallHits=[];recallCooldowns={};recallIndex=null;
+    renderRoomSummary();renderRecallPanel();
+  }
   function parseAndRestoreMarkdown(mdText) {
     const lines = mdText.replace(/\r\n/g, "\n").split("\n");
 
@@ -2619,7 +2852,7 @@ ${batchText}
     }
 
           // 重置並重建畫面與狀態
-      invalidateConversation();
+      invalidateConversation();resetImportedRoomContext();
       transcript = parsedTranscript;
     observerNotes = parsedNotes;
     humanTurnCount = roundCounter;
@@ -2692,7 +2925,8 @@ ${batchText}
       }
       invalidateConversation();
       for(const a of prepared)await putAttachment(a);
-      transcript=data.transcript;observerNotes=data.observerNotes;humanTurnCount=data.humanTurnCount;lastEvalIdx=data.lastEvalIdx;
+        resetImportedRoomContext();
+        transcript=data.transcript;observerNotes=data.observerNotes;humanTurnCount=data.humanTurnCount;lastEvalIdx=data.lastEvalIdx;
       renderSavedConversation();saveConversation();setStatus(`已還原 ${transcript.length} 則訊息及 ${prepared.length} 個附件`);
     }catch(err){alert("匯入對話失敗："+err.message);setStatus("匯入失敗："+err.message);}
   });
@@ -2755,7 +2989,7 @@ ${batchText}
       if(!data.settings||typeof data.settings!=="object"||Array.isArray(data.settings))throw Error("設定資料不正確");
       for(const [id,value] of Object.entries(data.settings)){
         if(!SETTINGS_IDS.includes(id)||typeof value!=="string")throw Error("未知或不合法的設定："+id);
-        const el=$(id);if(el.tagName==="SELECT"&&![...el.options].some(o=>o.value===value))throw Error("設定選項不正確："+id);
+        const el=$(id);if(!settingValueAllowed(id,value))throw Error("設定選項不正確："+id);
       }
       if(!data.avatars||typeof data.avatars!=="object"||AVATAR_KEYS.some(k=>!isValidAvatar(data.avatars[k]||"")))throw Error("大頭貼格式不正確");
       if(data.apiUsage!==undefined&&(!data.apiUsage||typeof data.apiUsage!=="object"||Array.isArray(data.apiUsage)))throw Error("API 用量格式不正確");
@@ -2800,7 +3034,7 @@ ${batchText}
         await replaceAllRooms(data.rooms);
         friendMemories=data.memories.map(m=>({...m,sourceTurns:[...m.sourceTurns]}));
         await persistMemories();
-        for(const [id,value] of Object.entries(data.settings)){$(id).value=value;safeStore("groupchat_v2_"+id,value);}
+        for(const [id,value] of Object.entries(data.settings))applyImportedSetting(id,value);
         for(const key of AVATAR_KEYS)setAvatar(key,data.avatars[key]||"");
         clampSettings();applyChatFontSize();[1,2,3,4].forEach(toggleCustomKeyVisibility);
         apiUsage=data.apiUsage||{};safeStore(usageKey,JSON.stringify(apiUsage));
@@ -2846,7 +3080,7 @@ ${batchText}
         const value = payload.settings[id];
         if (typeof value !== "string") throw new Error(`設定欄位 ${id} 格式不正確。`);
         const element = $(id);
-        if (element.tagName === "SELECT" && !Array.from(element.options).some(opt => opt.value === value)) {
+        if (!settingValueAllowed(id,value)) {
           throw new Error(`設定欄位 ${id} 的選項無效。`);
         }
         updates.push([id, value]);
@@ -2864,8 +3098,7 @@ ${batchText}
       if (!updates.length && !Object.keys(incomingAvatars).length) throw new Error("設定檔沒有可匯入的欄位。");
       if (!confirm(`將匯入 ${updates.length} 項設定並覆蓋目前設定。API Key 和現有聊天紀錄會保留。確定繼續？`)) return;
       updates.forEach(([id, value]) => {
-        $(id).value = value;
-        localStorage.setItem("groupchat_v2_" + id, value);
+        applyImportedSetting(id,value);
       });
               clampSettings();
       [1, 2, 3, 4].forEach(toggleCustomKeyVisibility);
@@ -2881,6 +3114,7 @@ ${batchText}
     if (!confirm("確定要清空目前的群聊紀錄與 AI-4 評價嗎？（上方設定與提示詞會保留）")) return;
                 invalidateConversation();
       transcript = [];
+      shortInteractionState=emptyShortState();
         observerNotes = [];
       pendingAttachment=null;showPending();
     humanTurnCount = 0;
@@ -3061,5 +3295,6 @@ ${batchText}
     setStatus("對話還原失敗，請檢查瀏覽器儲存權限或匯入 .md 紀錄");
   });
 </script>
+<details style="margin:12px auto;max-width:1100px;padding:10px;border:1px solid #64748b;border-radius:8px"><summary>🧭 V15.2 短期互動狀態（本聊天室）</summary><pre id="shortStateDetails" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6">尚無近期互動狀態</pre><small>只依最近三輪對話整理，不增加 API 呼叫、不寫入朋友長期記憶。</small></details>
 </body>
 </html>
