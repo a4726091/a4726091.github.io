@@ -818,6 +818,13 @@
     const t=String(text||"").slice(-260);
     return /[？?]/.test(t) && (human && t.includes(human) || /(?:你|妳|您)(?:覺得|認為|想|要|會|有|呢|嗎|怎麼|如何|是不是|能不能|可不可以)/.test(t));
   }
+  // Invitations to continue sharing can hand the floor back without a question mark.
+  function invitesHumanTurn(text){
+    const t=String(text||"").slice(-220), human=getHumanName().trim();
+    const directed=(human&&t.includes(human))||/(?:你|妳|您)(?:也|可以|再|先|就|自己)/.test(t);
+    return !!directed && /(?:跟我們說|再說說|分享給我們|說來聽聽|慢慢說|想說再說|等你說|等妳說|你來選|妳來選|由你決定|由妳決定|你決定|妳決定)/.test(t);
+  }
+  function shouldHandoff(text){return wantsHumanAnswer(text)||invitesHumanTurn(text);}
   function friendAliases(key){
     const full=$("nameAi"+key.slice(-1)).value.trim();
     const nickname=full.match(/[（(]([^（）()]{1,16})[）)]/)?.[1]?.trim();
@@ -826,30 +833,120 @@
   function activeDiagnostic(cycle,reason,signals=[],next=null){
     cycle.followupDiagnostic={reason,signals,next,checkedAt:nowTimestamp()};
   }
+  // V15.3 conservative rhythm controller; local only, no extra planner calls.
+  function rhythmTokens(text){
+    const clean=String(text||"").toLowerCase().replace(/[\s，。！？、；：,.!?;:「」『』（）()]/g,"");
+    const words=new Set();for(let i=0;i<clean.length-1;i++)words.add(clean.slice(i,i+2));
+    return words;
+  }
+  function rhythmSimilarity(a,b){
+    const A=rhythmTokens(a),B=rhythmTokens(b);if(!A.size||!B.size)return 0;
+    let shared=0;for(const token of A)if(B.has(token))shared++;
+    return shared/Math.max(1,Math.min(A.size,B.size));
+  }
+  function rhythmIsSensitive(text){return /(難過|失落|焦慮|壓力|好累|很累|不舒服|受傷|害怕|生病|沮喪|想哭|擔心|心情不好|品質異常)/.test(String(text||""));}
+  function rhythmClassify(cycle,last,previous){
+    const text=String(last?.content||"");
+    if(shouldHandoff(text))return {action:"Handoff",reason:wantsHumanAnswer(text)?"朋友直接向使用者提問":"朋友邀請使用者繼續分享"};
+    if(previous && rhythmSimilarity(text,previous.content)>.72 && !/(可是|但是|不過|反而|我上次|我之前|例如|像是|不同)/.test(text))return {action:"Stop",reason:"內容與前一位高度相似"};
+    if(/(對了|說到|突然想到|順便|題外話)/.test(text))return {action:"Bridge",reason:"出現相關聯想線索"};
+    if(/(例如|像是|我上次|我之前|其實|另外|還有|細節)/.test(text))return {action:"Expand",reason:"補充細節或生活經驗"};
+    return {action:"Continue",reason:"承接當前討論"};
+  }
+  function rhythmHint(cycle,key){
+    if(cycle.mode!=="active")return "";
+    const recent=transcript.filter(t=>t.cycleId===cycle.cycleId&&friendKeys.includes(t.speakerKey));
+    const lastHuman=transcript.findLast(t=>t.speakerKey==="human");
+    const humanAsked=recent.some(t=>shouldHandoff(t.content));
+    const sensitive=rhythmIsSensitive(lastHuman?.content);
+    return `【V15.3 群聊節奏】先回應當下內容，${sensitive?"使用者正在分享壓力或感受，先理解和關心，不要轉去無關話題。":"可以補充具體經驗、細節或自然聯想，但不必刻意轉題。"}本輪${cycle.rhythm?.bridgeCount?"已有話題聯想，不要再轉換主題。":"最多一次自然相關的話題聯想。"}${humanAsked?"已有朋友問使用者，請勿再問。":"同一輪原則上只由一位朋友向使用者提出主要問題。"}不要換句話重複前面的意見；同意可以簡短表達，不必強迫反對。`;
+  }
+  // V15.3.2: conversational substance is not limited to transition keywords.
+  // Local heuristic only: never claims semantic understanding or adds a planner API.
+  function conversationalOpportunity(text,humanText){
+    const t=String(text||""),h=String(humanText||"");
+    const length=t.replace(/\s/g,"").length;
+    const specific=/(上次|之前|最近|昨天|今天|那時候|有一次|遇到|發現|買到|看到|試穿|發生|結果|後來|居然|竟然|差點|好笑|尷尬|趣事|紀念品|照片|款式|剪裁|搭配|甜點|咖啡廳|旅行|衣櫃|洋裝|外套)/.test(t);
+    const open=/(哈哈|😂|🤣|欸|真的|超|其實|不過|可是|反而|偏偏|結果)/.test(t);
+    const generic=/(開心最重要|舒服就好|放鬆就好|我也覺得|我也是|真的很棒|這樣很好|慢慢來)/.test(t) && length<52;
+    const anchored=rhythmSimilarity(t,h)>.07;
+    return {eligible:length>=30 && specific && (open||length>=55) && anchored && !generic,
+      reason:specific?"有具體生活細節可供朋友回應":"缺少具體可延續的生活內容"};
+  }
   function planActiveFollowup(cycle,last){
     const produced=transcript.filter(t=>t.cycleId===cycle.cycleId&&friendKeys.includes(t.speakerKey));
     const counts=Object.fromEntries(friendKeys.map(k=>[k,produced.filter(t=>t.speakerKey===k).length]));
+    cycle.rhythm ||= {action:"Continue",reason:"等待發言",bridgeCount:0,repeatCount:0};
+    const previous=produced.at(-2);
+    const assessment=rhythmClassify(cycle,last,previous);
+    cycle.rhythm.action=assessment.action;cycle.rhythm.reason=assessment.reason;
+    cycle.rhythm.history ||= [];
+    if(!cycle.rhythm.history.some(h=>h.stepId===last.stepId)){
+      cycle.rhythm.history.push({stepId:last.stepId||"",speaker:last.speakerKey,action:assessment.action,reason:assessment.reason});
+      cycle.rhythm.history=cycle.rhythm.history.slice(-5);
+    }
+    if(assessment.action==="Bridge")cycle.rhythm.bridgeCount=Math.min(1,(cycle.rhythm.bridgeCount||0)+1);
+    if(assessment.action==="Stop"){
+      cycle.rhythm.repeatCount++;
+      activeDiagnostic(cycle,"內容高度相似，停止額外接話");return null;
+    }
+    const lastHuman=transcript.findLast(t=>t.speakerKey==="human");
+    if(rhythmIsSensitive(lastHuman?.content)&&assessment.action==="Bridge"){
+      activeDiagnostic(cycle,"使用者正在分享感受，不延伸轉題");return null;
+    }
     if(cycle.handoff){activeDiagnostic(cycle,"已交還使用者發言權");return null;}
+    if(assessment.action==="Handoff"){
+      cycle.handoff="等待使用者回應";activeDiagnostic(cycle,"朋友邀請使用者接話");return null;
+    }
     if(cycle.steps.length>=5){activeDiagnostic(cycle,"已達每輪 5 則上限");return null;}
     if(produced.length<cycle.initialStepCount){activeDiagnostic(cycle,"原定發言尚未完成");return null;}
-    if(wantsHumanAnswer(last.content)){cycle.handoff="等待使用者回答";activeDiagnostic(cycle,"朋友正在詢問使用者");return null;}
+
     if(cycle.steps.length-cycle.initialStepCount>=2){activeDiagnostic(cycle,"已達最多 2 則額外接話");return null;}
     const text=String(last.content||"");
     const named=friendKeys.filter(k=>k!==last.speakerKey&&friendAliases(k).some(alias=>text.includes(alias)));
     const groupQuestion=/[？?]/.test(text)&&/大家|你們|妳們|有人|誰|怎麼看|覺得呢/.test(text);
     const disagreement=/(可是|但我|不過|反而|才不是|不一定|我不同意|沒那麼|哪有|講得好像|我覺得)/.test(text);
     // A contrast only counts as a follow-up when it addresses another speaker's recent viewpoint.
-    const previous=produced.at(-2);
     const conversationalContrast=disagreement&&!!previous&&previous.speakerKey!==last.speakerKey&&
       (named.includes(previous.speakerKey)||/(可是|但我|不過|反而|才不是|我不同意|哪有|講得好像)/.test(text));
     const signals=[...(named.length?["點名："+named.map(k=>friendAliases(k).at(-1)).join("、")]:[]),...(groupQuestion?["群體提問"]:[]),...(conversationalContrast?["承接不同觀點"]:[])];
+    const relatedDetail=assessment.action==="Expand" && !!previous && rhythmSimilarity(text,previous.content)>.12;
+    if(relatedDetail)signals.push("相關細節延伸");
+    // Conservative rhythm-driven invitations: require a substantial message and
+    // an actual topical anchor; never add replies for a bare transition phrase.
+    const topicAnchor=transcript.filter(t=>t.cycleId===cycle.cycleId).find(t=>t.speakerKey==="human")?.content||lastHuman?.content||"";
+    const grounded=rhythmSimilarity(text,topicAnchor)>.10 || (!!previous && rhythmSimilarity(text,previous.content)>.12);
+    const substantial=text.replace(/\s/g,"").length>=42;
+    const sensitive=rhythmIsSensitive(lastHuman?.content);
+    if(substantial && grounded && !sensitive && assessment.action==="Expand")signals.push("節奏：具體延伸");
+    if(substantial && grounded && !sensitive && assessment.action==="Bridge" && cycle.rhythm.bridgeCount<=1)signals.push("節奏：相關聯想");
+    const opportunity=conversationalOpportunity(text,topicAnchor);
+    // A single initial reply may invite one different friend if it contains a
+    // concrete anecdote, even when the label remains Continue.
+    if(!sensitive && opportunity.eligible && produced.length<=2 &&
+       cycle.steps.length===cycle.initialStepCount &&
+       !cycle.rhythm.repeatCount && !cycle.handoff){
+      signals.push("生活細節：值得朋友接話");
+    }
     if(!signals.length){activeDiagnostic(cycle,"沒有足夠的延續訊號");return null;}
     const preferred=named.length?named:conversationalContrast?[previous.speakerKey]:friendKeys.filter(k=>k!==last.speakerKey);
     const candidates=preferred.filter(k=>k!==last.speakerKey&&counts[k]<2);
     candidates.sort((x,y)=>counts[x]-counts[y]||friendKeys.indexOf(x)-friendKeys.indexOf(y));
     if(!candidates.length){activeDiagnostic(cycle,"被邀請者已達每人 2 次上限",signals);return null;}
-    const next=candidates[0];activeDiagnostic(cycle,"符合額外接話條件",signals,next);
-    return stepFrom(next,cycle.steps.length,last.speakerKey,"react");
+    // Do not automatically extend a one-person reply on generic details alone.
+    if(produced.length===1 && !opportunity.eligible && !named.length && !groupQuestion && !conversationalContrast &&
+       signals.every(x=>x.startsWith("節奏：")) && rhythmSimilarity(text,topicAnchor)<.18){
+      activeDiagnostic(cycle,"單人回覆關聯不足，保守結束",signals);return null;
+    }
+    // Do not use a repeated speaker as the first extra voice when another is free.
+    const recentCounts=Object.fromEntries(friendKeys.map(k=>[k,transcript.slice(-12).filter(t=>t.speakerKey===k).length]));
+    candidates.sort((a,b)=>counts[a]-counts[b]||recentCounts[a]-recentCounts[b]||friendKeys.indexOf(a)-friendKeys.indexOf(b));
+    const next=candidates[0];
+    const source=signals.includes("生活細節：值得朋友接話")?"節奏控制器：生活細節":"既有互動訊號";
+    activeDiagnostic(cycle,"符合額外接話條件（"+source+"）",signals,next);
+    const extra=stepFrom(next,cycle.steps.length,last.speakerKey,"react");
+    extra.origin="rhythm";extra.trigger=source;
+    return extra;
   }
   function renderDecision(cycle){
     const d=cycle?.decision;if(!d)return;
@@ -858,7 +955,12 @@
 來源：${d.source}${d.model?" / "+d.model:""}
 原因：${d.reason||""}
 發言安排：${(cycle.steps||[]).map(x=>names(x.speaker)+" → "+names(x.target)+"（"+x.intent+"）"+(x.done?" ✓":"")).join("；")||"無"}
-決策 API：${d.apiCalls||0} 次｜耗時：${d.elapsedMs||0} ms
+    決策 API：${d.apiCalls||0} 次｜耗時：${d.elapsedMs||0} ms
+    原定發言：${cycle.initialStepCount||cycle.steps?.length||0} 則｜節奏新增：${(cycle.steps||[]).filter(x=>x.origin==="rhythm").length} 則
+  節奏：${cycle.rhythm?.action||"尚未判斷"}｜${cycle.rhythm?.reason||"無"}
+  相關轉題：${cycle.rhythm?.bridgeCount||0}/1｜重複訊號：${cycle.rhythm?.repeatCount||0}
+    節奏歷程：${(cycle.rhythm?.history||[]).map(h=>`${names(h.speaker)} ${h.action}（${h.reason}）`).join(" → ")||"無"}
+    發言來源：${(cycle.steps||[]).map(x=>`${names(x.speaker)}：${x.origin==="rhythm"?"節奏新增":"AI-4／原定"}`).join("；")||"無"}
   回合：${cycle.cycleId}
   額外接話：${cycle.followupDiagnostic?.reason||"尚未檢查"}
   訊號：${(cycle.followupDiagnostic?.signals||[]).join("、")||"無"}
@@ -2435,7 +2537,8 @@
         ? `【本輪最優先的焦點】${focus.slice(0,450)}。先回答這則訊息實際詢問或分享的內容，過去的話題只用於理解背景；除非對方主動轉回，勿重炒幾輪前的細節。` : "";
               const targetName=step.target==="human"?humanName:$("nameAi"+step.target.slice(-1)).value.trim();
         const stepHint=["autonomous","active"].includes($("chatMode").value)?`本次主要回應對象是「${targetName}」，意圖標籤為 ${step.intent}。這只是接話方向，不強迫指定語氣、情緒或立場；依實際對話自然發言。`:"";
-        const hint=`${groupRule} ${openingHint} ${prior} ${focusHint} ${directedHint} ${stepHint} 請承接${humanName}與大家剛才的具體話題，提供值得說的新內容；若只是簡短認同，回一句即可。以自然口吻說 1～3 句。`;
+        const followupHint=step.origin==="rhythm"?`【本輪朋友自主接話】請優先回應「${targetName}」剛才具體分享的細節，可以有不同經驗、輕鬆玩笑或新觀點。不要只重述、不要硬問小宸問題；若無需延伸，簡短一句即可。`:"";
+        const hint=`${groupRule} ${openingHint} ${prior} ${focusHint} ${directedHint} ${stepHint} ${followupHint} ${rhythmHint(cycle,key)} 請承接${humanName}與大家剛才的具體話題，提供值得說的新內容；若只是簡短認同，回一句即可。以自然口吻說 1～3 句。`;
       const msgs=await buildMultimodalMessages(key,cfg.name,hint);
       ensureCurrentRoom(epoch,room);
       const reply=await callActorLLM(cfg,msgs,0.85);
@@ -2445,8 +2548,12 @@
       appendMessage("chatStream",key,`${cfg.name} · ${cfg.providerLabel} (${cfg.model})`,reply,null,entry.timestamp);
       await saveConversation();
       // Hand control back immediately when a friend directly asks the human.
-      if(cycle.mode==="active" && wantsHumanAnswer(entry.content)){
-        cycle.handoff="等待使用者回答";
+      if(cycle.mode==="active" && shouldHandoff(entry.content)){
+        cycle.handoff="等待使用者回應";
+        // Record the handoff even when no extra step is planned.
+        cycle.rhythm ||= {bridgeCount:0,repeatCount:0};
+        cycle.rhythm.action="Handoff";cycle.rhythm.reason="朋友邀請使用者接話";
+        cycle.rhythm.history ||= [];cycle.rhythm.history.push({stepId:entry.stepId||"",speaker:key,action:"Handoff",reason:cycle.rhythm.reason});
         for(const remaining of cycle.steps.slice(stepIndex+1))remaining.done=true;
         renderDecision(cycle);await saveConversation();break;
       }
@@ -3295,6 +3402,6 @@ ${batchText}
     setStatus("對話還原失敗，請檢查瀏覽器儲存權限或匯入 .md 紀錄");
   });
 </script>
-<details style="margin:12px auto;max-width:1100px;padding:10px;border:1px solid #64748b;border-radius:8px"><summary>🧭 V15.2 短期互動狀態（本聊天室）</summary><pre id="shortStateDetails" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6">尚無近期互動狀態</pre><small>只依最近三輪對話整理，不增加 API 呼叫、不寫入朋友長期記憶。</small></details>
+<details style="margin:12px auto;max-width:1100px;padding:10px;border:1px solid #64748b;border-radius:8px"><summary>🧭 V15.3.2 短期互動狀態（本聊天室）</summary><pre id="shortStateDetails" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6">尚無近期互動狀態</pre><small>只依最近三輪對話整理，不增加 API 呼叫、不寫入朋友長期記憶。</small></details>
 </body>
 </html>
