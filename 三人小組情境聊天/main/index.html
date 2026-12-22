@@ -873,6 +873,51 @@
     return {eligible:length>=30 && specific && (open||length>=55) && anchored && !generic,
       reason:specific?"有具體生活細節可供朋友回應":"缺少具體可延續的生活內容"};
   }
+  // V15.4: Conservative, local social response cues. No extra API or permanent mood profile.
+  const SOCIAL_PATTERNS={
+    Empathize:/(?:好累|很累|累壞|疲倦|疲憊|壓力好大|壓力很大|很煩|沮喪|失落|難過|失望|委屈|焦慮|擔心|害怕|不舒服|受挫|心情不好|很崩潰|好崩潰|品質異常好多|追供應商追到)/,
+    Celebrate:/(?:超開心|好開心|很開心|太開心|好興奮|超興奮|好期待|超期待|終於成功|終於買到|太幸運|好幸福|太幸福)/,
+    Explore:/(?:有點猶豫|還在猶豫|拿不定主意|不知道該不該|有點糾結)/,
+    Playful:/(?:哈哈哈|🤣|😂|笑死|超好笑|笑翻|鬧著玩|開玩笑)/
+  };
+  function socialCue(text){
+    const t=String(text||"").slice(0,900);
+    if(SOCIAL_PATTERNS.Empathize.test(t))return {action:"Empathize",reason:"明確的疲倦、失落或擔憂線索",serious:true};
+    if(SOCIAL_PATTERNS.Celebrate.test(t))return {action:"Celebrate",reason:"明確的開心或期待線索",serious:false};
+    if(SOCIAL_PATTERNS.Explore.test(t))return {action:"Explore",reason:"明確的猶豫線索",serious:true};
+    if(SOCIAL_PATTERNS.Playful.test(t))return {action:"Playful",reason:"輕鬆玩笑線索",serious:false};
+    return {action:"Neutral",reason:"沒有足夠明確的情緒線索",serious:false};
+  }
+  function socialContext(cycle){
+    const latestHuman=transcript.findLast(t=>t.speakerKey==="human");
+    const produced=transcript.filter(t=>t.cycleId===cycle.cycleId&&friendKeys.includes(t.speakerKey));
+    const previous=produced.at(-1);
+    const human=socialCue(latestHuman?.content);
+    const peer=previous?socialCue(previous.content):{action:"Neutral",reason:"尚無本輪朋友發言",serious:false};
+    // A direct human disclosure has priority over a friend's joking style.
+    const active=human.serious?human:peer.action!=="Neutral"?peer:human;
+    const source=human.serious||peer.action==="Neutral"?"使用者":"朋友";
+    // Only an explicitly expressed concern within the current room's last 3 human turns.
+    const humans=transcript.filter(t=>t.speakerKey==="human");
+    const latestRound=Number(latestHuman?.round)||0;
+    const recentConcern=humans.filter(t=>latestRound-(Number(t.round)||0)<=2)
+      .reverse().find(t=>socialCue(t.content).action==="Empathize");
+    const concern=recentConcern?{round:recentConcern.round,text:String(recentConcern.content).slice(0,110)}:null;
+    return {action:active.action,reason:active.reason,source,serious:human.serious||peer.serious,
+      concern,careMentioned:!!(concern&&transcript.some(t=>t.speakerKey!=="human"&&t.round>concern.round&&/(還好嗎|好一點|有比較|別太累|先休息|放鬆一點)/.test(t.content)))};
+  }
+  function socialHint(cycle,key){
+    if(cycle.mode!=="active")return "";
+    const c=socialContext(cycle);
+    if(c.action==="Neutral")return "";
+    const instruction={
+      Empathize:"對方明確表達疲倦或失落。先接住具體感受，不急著給解法，不要突然轉題或拿困擾開玩笑。可以保持你自己的語氣，無需制式安慰。",
+      Celebrate:"對方明確分享開心或期待。可以自然一起高興或補充相關經驗，不必過度誇張。",
+      Explore:"對方正在猶豫。先理解顧慮，再自然分享觀點；不要替對方做決定。",
+      Playful:"目前有輕鬆玩笑線索。若對方沒有表達困擾，可以自然幽默；不必刻意吐槽。"
+    }[c.action];
+    return `【V15.4 保守互動提示】${instruction} 若前一位朋友正在分享失落，優先回應其具體感受，不要只重複安慰。${c.concern&&!c.careMentioned?"最近有人明確提過疲倦，只在話題自然相關時可輕輕關心一次；不可強制拉回。":""}這只是當下語氣參考，不是永久心理判斷，也不要求增加發言。`;
+  }
   function planActiveFollowup(cycle,last){
     const produced=transcript.filter(t=>t.cycleId===cycle.cycleId&&friendKeys.includes(t.speakerKey));
     const counts=Object.fromEntries(friendKeys.map(k=>[k,produced.filter(t=>t.speakerKey===k).length]));
@@ -961,6 +1006,10 @@
   相關轉題：${cycle.rhythm?.bridgeCount||0}/1｜重複訊號：${cycle.rhythm?.repeatCount||0}
     節奏歷程：${(cycle.rhythm?.history||[]).map(h=>`${names(h.speaker)} ${h.action}（${h.reason}）`).join(" → ")||"無"}
     發言來源：${(cycle.steps||[]).map(x=>`${names(x.speaker)}：${x.origin==="rhythm"?"節奏新增":"AI-4／原定"}`).join("；")||"無"}
+    互動方向：${cycle.social?.action||"尚未判斷"}｜${cycle.social?.reason||"無"}
+    線索來源：${cycle.social?.source||"無"}｜優先回應感受：${cycle.social?.serious?"是":"否"}
+    玩笑適合度：${cycle.social?.serious?"暫不建議":"依對話自然判斷"}
+    近期關心事項：${cycle.social?.concern?"有（第 "+cycle.social.concern.round+" 輪）":"無"}｜已關心：${cycle.social?.careMentioned?"是":"否"}
   回合：${cycle.cycleId}
   額外接話：${cycle.followupDiagnostic?.reason||"尚未檢查"}
   訊號：${(cycle.followupDiagnostic?.signals||[]).join("、")||"無"}
@@ -2538,13 +2587,13 @@
               const targetName=step.target==="human"?humanName:$("nameAi"+step.target.slice(-1)).value.trim();
         const stepHint=["autonomous","active"].includes($("chatMode").value)?`本次主要回應對象是「${targetName}」，意圖標籤為 ${step.intent}。這只是接話方向，不強迫指定語氣、情緒或立場；依實際對話自然發言。`:"";
         const followupHint=step.origin==="rhythm"?`【本輪朋友自主接話】請優先回應「${targetName}」剛才具體分享的細節，可以有不同經驗、輕鬆玩笑或新觀點。不要只重述、不要硬問小宸問題；若無需延伸，簡短一句即可。`:"";
-        const hint=`${groupRule} ${openingHint} ${prior} ${focusHint} ${directedHint} ${stepHint} ${followupHint} ${rhythmHint(cycle,key)} 請承接${humanName}與大家剛才的具體話題，提供值得說的新內容；若只是簡短認同，回一句即可。以自然口吻說 1～3 句。`;
+        const hint=`${groupRule} ${openingHint} ${prior} ${focusHint} ${directedHint} ${stepHint} ${followupHint} ${rhythmHint(cycle,key)} ${socialHint(cycle,key)} 請承接${humanName}與大家剛才的具體話題，提供值得說的新內容；若只是簡短認同，回一句即可。以自然口吻說 1～3 句。`;
       const msgs=await buildMultimodalMessages(key,cfg.name,hint);
       ensureCurrentRoom(epoch,room);
       const reply=await callActorLLM(cfg,msgs,0.85);
       ensureCurrentRoom(epoch,room);
               const entry={round:cycle.round,cycleId:cycle.cycleId,stepId:step.stepId,target:step.target,intent:step.intent,speakerKey:key,speakerName:cfg.name,content:reply,timestamp:nowTimestamp()};
-              transcript.push(entry);cycle.completed.push(key);step.done=true;renderDecision(cycle);
+              transcript.push(entry);cycle.completed.push(key);step.done=true;cycle.social=socialContext(cycle);renderDecision(cycle);
       appendMessage("chatStream",key,`${cfg.name} · ${cfg.providerLabel} (${cfg.model})`,reply,null,entry.timestamp);
       await saveConversation();
       // Hand control back immediately when a friend directly asks the human.
@@ -3402,6 +3451,6 @@ ${batchText}
     setStatus("對話還原失敗，請檢查瀏覽器儲存權限或匯入 .md 紀錄");
   });
 </script>
-<details style="margin:12px auto;max-width:1100px;padding:10px;border:1px solid #64748b;border-radius:8px"><summary>🧭 V15.3.2 短期互動狀態（本聊天室）</summary><pre id="shortStateDetails" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6">尚無近期互動狀態</pre><small>只依最近三輪對話整理，不增加 API 呼叫、不寫入朋友長期記憶。</small></details>
+<details style="margin:12px auto;max-width:1100px;padding:10px;border:1px solid #64748b;border-radius:8px"><summary>🧭 V15.4 短期互動狀態（本聊天室）</summary><pre id="shortStateDetails" style="white-space:pre-wrap;overflow-wrap:anywhere;font:inherit;line-height:1.6">尚無近期互動狀態</pre><small>只依最近三輪對話整理，不增加 API 呼叫、不寫入朋友長期記憶。</small></details>
 </body>
 </html>
